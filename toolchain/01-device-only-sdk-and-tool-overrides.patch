@@ -1,0 +1,74 @@
+diff --git a/toolchain/BUILD.template.bzl b/toolchain/BUILD.template.bzl
+index 017c3d9..e1f4328 100644
+--- a/toolchain/BUILD.template.bzl
++++ b/toolchain/BUILD.template.bzl
+@@ -406,7 +406,7 @@ _SWIFT_COMPATIBILITY_ARCHIVES = glob([
+     _XCODE_TOOLCHAIN_LIB + "/swift/iphoneos/libswiftCompatibility*.a",
+     _XCODE_TOOLCHAIN_LIB + "/swift/iphonesimulator/libswiftCompatibility*.a",
+     _XCODE_TOOLCHAIN_LIB + "/swift/macosx/libswiftCompatibility*.a",
+-])
++], allow_empty = True)
+ 
+ _SWIFT_TOOLCHAIN_LINK_STUBS = glob(
+     [_XCODE_TOOLCHAIN_LIB + "/swift/*/*.tbd"],
+diff --git a/toolchain/apple_cross_toolchain.bzl b/toolchain/apple_cross_toolchain.bzl
+index fb9d90d..2795519 100644
+--- a/toolchain/apple_cross_toolchain.bzl
++++ b/toolchain/apple_cross_toolchain.bzl
+@@ -589,6 +589,15 @@ def _install_ported_tools(rctx, cpu, destination):
+         rctx.extract(archive = "_ported_tools/" + name, output = _ported_tool_destination(name, destination))
+     rctx.delete("_ported_tools")
+ 
++    # bazelik: tools built from this checkout's patched sources replace the released ones.
++    overrides = _toolchain_path(rctx, "ported_tools.sha256").dirname.dirname.get_child("ported-overrides")
++    if overrides.exists:
++        rctx.watch_tree(overrides)
++        for tool in overrides.readdir():
++            result = rctx.execute(["cp", "-f", str(tool), destination + "bin/" + tool.basename])
++            if result.return_code != 0:
++                fail("Failed to install {}: {}".format(tool.basename, result.stderr))
++
+ def _apple_cross_toolchain_impl(rctx):
+     cpu = _linux_exec_cpu(rctx)
+ 
+@@ -694,10 +703,20 @@ def _apple_cross_toolchain_impl(rctx):
+     _xcode_version, _xcode_build, _sdk_swift_version, _sdk_versions = _read_xcode_versions(rctx)
+     _check_pinned_xcode(rctx, _xcode_version, _xcode_build, _sdk_swift_version)
+     substitutions["%{xcode_version}"], substitutions["%{xcode_aliases}"] = _xcode_version_and_aliases(_xcode_version, _xcode_build)
++    # The build file names these directories for every platform, staged or not.
++    rctx.execute(["mkdir", "-p"] + [
++        "{}/Platforms/{}.platform/Developer/{}".format(developer_dir, _sdk_name, _part)
++        for _sdk_name in _SDK_PLATFORM_FOR_OS.values()
++        for _part in ["SDKs/" + _sdk_name + ".sdk", "Library/Frameworks", "usr/lib"]
++    ])
+     for _os_name, _sdk_name in _SDK_PLATFORM_FOR_OS.items():
+         _sdk_version = _sdk_versions.get(_sdk_name)
+         if not _sdk_version:
+-            fail("The Apple SDK tree is missing the {} SDK".format(_sdk_name))
++            # bazelik: a tree staged for devices only. Its other platforms get the iOS SDK's
++            # version and no files, so a target built for one of them fails to compile.
++            _sdk_version = _sdk_versions.get("iPhoneOS")
++            if not _sdk_version:
++                fail("The Apple SDK tree is missing the iPhoneOS SDK")
+         substitutions["%{" + _os_name + "_sdk_version}"] = _sdk_version
+ 
+     if rctx.os.name.startswith("mac"):
+diff --git a/toolchain/stubs/metal.sh b/toolchain/stubs/metal.sh
+index 799f823..ca9a3fb 100755
+--- a/toolchain/stubs/metal.sh
++++ b/toolchain/stubs/metal.sh
+@@ -18,6 +18,14 @@ if [[ "${RULES_APPLECROSS_RELAX_METAL:-}" != "1" && "${RULES_APPLECROSS_RESOURCE
+   exit 1
+ fi
+ 
++# bazelik: the ported compiler leaves these functions out of the library without a word.
++for arg in "$@"; do
++  if [[ "$arg" == *.metal && -f "$arg" ]] && grep -nE '^[^/]*\[\[[^]]*(stitchable|visible)' "$arg" >&2; then
++    echo "error: $tool: $arg: [[stitchable]] and [[visible]] functions are not supported" >&2
++    exit 1
++  fi
++done
++
+ if [[ -x "$ported" && -x "$llvm_bin/clang" ]]; then
+   exec "$ported" --llvm-bin "$llvm_bin" "$@"
+ fi

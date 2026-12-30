@@ -1,0 +1,15 @@
+[package]
+name = "bazelik-signer"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+isideload = { git = "https://github.com/nab138/isideload.git", rev = "29395333e5142c28032e1edeeaafa3913bf68350", default-features = false, features = ["install", "tokio-mt", "fs-storage"] }
+rootcause = "0.13.0"
+rpassword = "7"
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
+tokio = { version = "1.54", features = ["rt-multi-thread", "macros"] }
+
+[profile.release]
+strip = true

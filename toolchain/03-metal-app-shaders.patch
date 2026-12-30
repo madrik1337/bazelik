@@ -1,0 +1,1239 @@
+diff --git a/tools/apple_tools/crates/metal/include/metal_stdlib b/tools/apple_tools/crates/metal/include/metal_stdlib
+index 1c404448..b2507996 100644
+--- a/tools/apple_tools/crates/metal/include/metal_stdlib
++++ b/tools/apple_tools/crates/metal/include/metal_stdlib
+@@ -956,6 +956,19 @@ template <class T, unsigned long N> struct array {
+ #define __MSL_PACKED(T) typedef metal::__packed<T, 2> packed_##T##2; typedef metal::__packed<T, 3> packed_##T##3; typedef metal::__packed<T, 4> packed_##T##4;
+ __MSL_PACKED(float) __MSL_PACKED(half) __MSL_PACKED(int) __MSL_PACKED(uint) __MSL_PACKED(short) __MSL_PACKED(ushort) __MSL_PACKED(char) __MSL_PACKED(uchar)
+ __MSL_PACKED(long) __MSL_PACKED(ulong) __MSL_PACKED(bfloat) __MSL_PACKED(bool)
++// The C names of simd/vector_types.h, which Xcode's metal_stdlib brings (probed name by name with Xcode 27.1:
++// every element type's vectors and packed vectors, bfloat's without vector_; the matrices are simd/simd.h's
++// alone). The rewriter reads vector_T<n> and simd_T<n> in the
++// source as T<n> (rewrite::simd_vector_names), so that their constructors and casts are MSL's.
++#define __MSL_SIMD_VECTORS(T) \
++  typedef T##2 simd_##T##2; typedef T##3 simd_##T##3; typedef T##4 simd_##T##4; \
++  typedef packed_##T##2 simd_packed_##T##2; typedef packed_##T##3 simd_packed_##T##3; typedef packed_##T##4 simd_packed_##T##4;
++#define __MSL_VECTOR_NAMES(T) __MSL_SIMD_VECTORS(T) typedef T##2 vector_##T##2; typedef T##3 vector_##T##3; typedef T##4 vector_##T##4;
++__MSL_VECTOR_NAMES(bool) __MSL_VECTOR_NAMES(char) __MSL_VECTOR_NAMES(uchar) __MSL_VECTOR_NAMES(short) __MSL_VECTOR_NAMES(ushort)
++__MSL_VECTOR_NAMES(int) __MSL_VECTOR_NAMES(uint) __MSL_VECTOR_NAMES(long) __MSL_VECTOR_NAMES(ulong)
++__MSL_VECTOR_NAMES(half) __MSL_VECTOR_NAMES(float) __MSL_SIMD_VECTORS(bfloat)
++#undef __MSL_VECTOR_NAMES
++#undef __MSL_SIMD_VECTORS
+ 
+ // ---- textures and samplers: opaque handles, as in AIR.
+ struct _sampler_t;
+diff --git a/tools/apple_tools/crates/metal/include/simd/simd.h b/tools/apple_tools/crates/metal/include/simd/simd.h
+index 5d373a0d..0f7e323f 100644
+--- a/tools/apple_tools/crates/metal/include/simd/simd.h
++++ b/tools/apple_tools/crates/metal/include/simd/simd.h
+@@ -2,11 +2,9 @@
+ // types they correspond to (Apple's public simd documentation).
+ #pragma once
+ #include <metal_stdlib>
+-#define __MSL_SIMD_NAMES(T) \
+-  typedef T##2 vector_##T##2; typedef T##3 vector_##T##3; typedef T##4 vector_##T##4; \
+-  typedef T##2 simd_##T##2; typedef T##3 simd_##T##3; typedef T##4 simd_##T##4; typedef T simd_##T;
+-__MSL_SIMD_NAMES(float) __MSL_SIMD_NAMES(half) __MSL_SIMD_NAMES(int) __MSL_SIMD_NAMES(uint)
+-__MSL_SIMD_NAMES(short) __MSL_SIMD_NAMES(ushort) __MSL_SIMD_NAMES(char) __MSL_SIMD_NAMES(uchar)
++// (the vectors are metal_stdlib's own)
++typedef float simd_float; typedef half simd_half; typedef int simd_int; typedef uint simd_uint;
++typedef short simd_short; typedef ushort simd_ushort; typedef char simd_char; typedef uchar simd_uchar;
+ typedef metal::float2x2 matrix_float2x2; typedef metal::float3x3 matrix_float3x3; typedef metal::float4x4 matrix_float4x4;
+ typedef metal::float2x2 simd_float2x2; typedef metal::float3x3 simd_float3x3; typedef metal::float4x4 simd_float4x4;
+ typedef metal::float4x3 matrix_float4x3; typedef metal::float3x4 matrix_float3x4;
+diff --git a/tools/apple_tools/crates/metal/src/abi.rs b/tools/apple_tools/crates/metal/src/abi.rs
+index 1ed0718e..db5dfa8f 100644
+--- a/tools/apple_tools/crates/metal/src/abi.rs
++++ b/tools/apple_tools/crates/metal/src/abi.rs
+@@ -227,6 +227,21 @@ pub fn lower(ir: &str, xcode: &HashMap<String, Xcode>, keep_flat: &[String]) ->
+             plans.insert(name, l);
+         }
+     }
++    // a function another file defines, whose signature that file's module has so too: a declaration names no
++    // parameters, but a method's has one more than the source declares, its `this`
++    let declaration = regex!(r#"(?m)^(declare [^@\n]*?)(void|\S+) @("?[\w.$]+"?)\((.*)\)([^\n]*)$"#);
++    for c in declaration.captures_iter(ir).filter(|c| is_user(&c[3])) {
++        let x = xcode.get(c[3].trim_matches('"'));
++        let mut sig: Vec<String> = split_args(&c[4]).iter().map(|p| p.trim().to_string()).collect();
++        let first = sig.first().is_some_and(|p| parts(p).1.contains("sret(")) as usize;
++        if x.is_some_and(|x| sig.len() == first + x.spaces.len() + 1) {
++            sig[first] += " %this";
++        }
++        let l = plan(&sig.join(", "), &c[2] == "void", x, &tys);
++        if l.sret.is_some() || l.params.iter().any(|p| !matches!(p, Param::Same)) {
++            plans.insert(c[3].to_string(), l);
++        }
++    }
+     if plans.is_empty() {
+         return ir.to_string();
+     }
+@@ -362,7 +377,21 @@ pub fn lower(ir: &str, xcode: &HashMap<String, Xcode>, keep_flat: &[String]) ->
+         pos = brace + out[brace..].find("\n}\n").map(|x| x + 3).unwrap_or(out.len() - brace);
+     }
+     result.push_str(&out[pos..]);
+-    result
++    crate::text::replace_all(&result, declaration, |c| {
++        let Some(l) = plans.get(&c[3]) else { return c[0].to_string() };
++        let mut sig = Vec::new();
++        for (p, how) in split_args(&c[4]).iter().zip(&l.params) {
++            let attrs = parts(p).1;
++            match how {
++                Param::Same if attrs.contains("sret(") && l.sret.is_some() => {}
++                Param::Same | Param::Thread => sig.push(p.trim().to_string()),
++                Param::Space(pt, s) => sig.push(format!("{pt} addrspace({s})* {}", attrs.replace("nonnull ", "")).trim_end().to_string()),
++                Param::Handle(_, h) => sig.push(h.clone()),
++                Param::Expand(_, fs) => sig.extend(fs.iter().cloned()),
++            }
++        }
++        format!("{}{} @{}({}){}", &c[1], l.sret.as_deref().unwrap_or(&c[2]), &c[3], sig.join(", "), &c[5])
++    })
+ }
+ 
+ /// Xcode's modules have no comdats.
+@@ -518,6 +547,23 @@ mod tests {
+         assert!(out.contains("@_ZN1L4nextEPKiPKl(%struct.L* noundef nonnull align 4 dereferenceable(4) %this, i32 addrspace(2)* noundef %shape.as, i64 addrspace(2)* noundef %strides.as) #0 {"), "{out}");
+     }
+ 
++    #[test]
++    fn a_function_another_file_defines_is_declared_as_that_file_has_it() {
++        let ir = concat!(
++            "%struct.P = type { <4 x float>, float }\n%class.L = type { float }\n\n",
++            "define void @k(%struct.P* %p, %class.L* %l) {\nentry:\n  %r = alloca %struct.P\n  call void @_Z3extP1P(%struct.P* sret(%struct.P) align 16 %r, %struct.P* noundef nonnull align 16 %p, float 1.0)\n  %x = call float @_ZN1L1fEP1P(%class.L* %l, %struct.P* %p)\n  ret void\n}\n\n",
++            "declare void @_Z3extP1P(%struct.P* sret(%struct.P) align 16, %struct.P* noundef nonnull align 16, float) #1\n\n",
++            "declare float @_ZN1L1fEP1P(%class.L*, %struct.P*) #1\n\n",
++            "declare float @_Z5plainf(float) #1\n"
++        );
++        let x = |spaces: &[Option<u32>]| Xcode { name: String::new(), spaces: spaces.to_vec(), ..Default::default() };
++        let xcode = [("_Z3extP1P".to_string(), x(&[Some(1), None])), ("_ZN1L1fEP1P".to_string(), x(&[Some(2)])), ("_Z5plainf".to_string(), x(&[None]))].into_iter().collect();
++        let out = lower(ir, &xcode, &[]);
++        assert!(out.contains("declare %struct.P @_Z3extP1P(%struct.P addrspace(1)* noundef align 16, float) #1\n"), "{out}");
++        assert!(out.contains("declare float @_ZN1L1fEP1P(%class.L*, %struct.P addrspace(2)*) #1\n") && out.contains("declare float @_Z5plainf(float) #1\n"), "{out}");
++        assert!(out.contains(" = call %struct.P @_Z3extP1P(%struct.P addrspace(1)* noundef align 16 %") && out.contains("call float @_ZN1L1fEP1P(%class.L* %l, %struct.P addrspace(2)* %"), "{out}");
++    }
++
+     #[test]
+     fn pointers_and_textures_lowered_with_their_calls() {
+         let ir = "%\"struct.metal::texture2d\" = type { %struct._texture_2d_t addrspace(1)* }\ndefine spir_func float @_Z1fPfN5metal9texture2dE(float* noundef %p, %\"struct.metal::texture2d\"* noundef byval(%\"struct.metal::texture2d\") align 8 %t) #0 {\nbb:\n  %v = load float, float* %p, align 4\n  ret float %v\n}\n\ndefine spir_func void @k(float* %q, %\"struct.metal::texture2d\"* %tt) #0 {\nbb:\n  %r = call spir_func float @_Z1fPfN5metal9texture2dE(float* noundef %q, %\"struct.metal::texture2d\"* noundef byval(%\"struct.metal::texture2d\") align 8 %tt)\n  ret void\n}\n";
+diff --git a/tools/apple_tools/crates/metal/src/descriptors.rs b/tools/apple_tools/crates/metal/src/descriptors.rs
+index f799d1b2..9de71545 100644
+--- a/tools/apple_tools/crates/metal/src/descriptors.rs
++++ b/tools/apple_tools/crates/metal/src/descriptors.rs
+@@ -313,7 +313,7 @@ impl<'a, 'b> Descriptors<'a, 'b> {
+         } else {
+             return Err(format!("unsupported argument {} ({})", p.name, a0));
+         }
+-        if !used && self.air >= (2, 5) {
++        if !used && self.air >= (2, 4) {
+             f.push(s("air.arg_unused"));
+         }
+         Ok(self.md.list(&f))
+@@ -349,7 +349,7 @@ impl<'a, 'b> Descriptors<'a, 'b> {
+             f.extend(interp_of(a).unwrap_or(&["air.center", "air.perspective"]).iter().map(|x| s(x)));
+             f.extend(tail);
+         }
+-        if !used && self.air >= (2, 5) {
++        if !used && self.air >= (2, 4) {
+             f.push(s("air.arg_unused"));
+         }
+         self.md.list(&f)
+diff --git a/tools/apple_tools/crates/metal/src/driver.rs b/tools/apple_tools/crates/metal/src/driver.rs
+index d2b2636d..15401fcb 100644
+--- a/tools/apple_tools/crates/metal/src/driver.rs
++++ b/tools/apple_tools/crates/metal/src/driver.rs
+@@ -210,8 +210,9 @@ pub fn compile(o: &Options) -> Result<Output, String> {
+     let mut c = Command::new(&clang);
+     base(&mut c);
+     // -fpreserve-vec3-type: store 3-vectors as 3 elements, as Xcode does (the 4th lane is padding)
++    // -mno-constructor-aliases: a constructor another file calls (C1) a function calling C2, as Xcode's, not an alias
+     // value names kept: a conversion to bool (%tobool) is told from a comparison by its name
+-    c.args(["-O2", "-Xclang", "-disable-llvm-passes", "-Xclang", "-no-opaque-pointers", "-Xclang", "-fpreserve-vec3-type", "-Xclang", "-fconvergent-functions", "-fno-discard-value-names", "-S", "-emit-llvm", "-o"])
++    c.args(["-O2", "-Xclang", "-disable-llvm-passes", "-Xclang", "-no-opaque-pointers", "-Xclang", "-fpreserve-vec3-type", "-Xclang", "-fconvergent-functions", "-Xclang", "-mno-constructor-aliases", "-fno-discard-value-names", "-S", "-emit-llvm", "-o"])
+         .arg(&ll0)
+         .args(["-Xclang", "-fdump-record-layouts"])
+         .arg(&cpp);
+@@ -241,7 +242,7 @@ pub fn compile(o: &Options) -> Result<Output, String> {
+     text = ir::direct_struct_returns(&text, &types, &program.functions)?;
+     text = ir::fp_markers(&text);
+     text = ir::direct_returns(&text);
+-    let (t, constants) = ir::function_constants(&text);
++    let (t, constants) = ir::function_constants(&text, air);
+     text = t;
+     text = ir::fc_predicates(&text);
+     text = ir::order_constants(&text, &code.constants.iter().map(|c| c.name.clone()).collect::<Vec<_>>());
+@@ -493,7 +494,7 @@ pub fn assemble(llvm_bin: &Path, ir: &str) -> Result<Vec<u8>, String> {
+     std::fs::write(&ll, ir).map_err(|e| e.to_string())?;
+     // function constants this function doesn't read: metallib drops their initialisers'
+     // stores, as GlobalOpt does (opt takes no AIR triple, so it borrows spir64's)
+-    if ir.contains("\"air.fc_initializer\"") {
++    if ir.contains(" externally_initialized ") {
+         // the argument predicates this function's descriptors name (llvm.compiler.used keeps every one;
+         // metallib keeps the function's own: probe q58, 2026-12-21)
+         let ir = &own_predicates(ir);
+diff --git a/tools/apple_tools/crates/metal/src/entry.rs b/tools/apple_tools/crates/metal/src/entry.rs
+index 7bd38116..5020a6be 100644
+--- a/tools/apple_tools/crates/metal/src/entry.rs
++++ b/tools/apple_tools/crates/metal/src/entry.rs
+@@ -60,13 +60,19 @@ impl<'a> Types<'a> {
+         self.program.records.get(&self.msl_name(&ret_type(f)))
+     }
+ 
++    /// The fields of a [[stage_in]] struct that are the stage's inputs: a fragment function's isn't given the
++    /// vertex function's [[point_size]], which only the rasteriser reads (undefined in it, as Xcode has it).
++    fn stage_in_fields(&self, f: &Function, p: &Param) -> Vec<(Param, bool)> {
++        let fields = self.program.records.get(&self.msl_name(&p.ty)).into_iter().flatten();
++        fields.map(|fld| (fld.clone(), f.stage != "fragment" || !fld.attrs.iter().any(|a| a == "point_size"))).collect()
++    }
++
+     /// AIR's parameter list: a [[stage_in]] struct's fields replace the struct.
+     pub fn flat_params(&self, f: &Function) -> Vec<Param> {
+         let mut out = Vec::new();
+         for p in &f.params {
+             if p.attrs.iter().any(|a| a == "stage_in") {
+-                for fld in self.program.records.get(&self.msl_name(&p.ty)).into_iter().flatten() {
+-                    let mut q = fld.clone();
++                for (mut q, _) in self.stage_in_fields(f, p).into_iter().filter(|(_, input)| *input) {
+                     q.stage_in = true;
+                     out.push(q);
+                 }
+@@ -113,11 +119,11 @@ pub fn entry_points(types: &Types, program: &Program) -> String {
+             let t = spelled.as_str();
+             if p.attrs.iter().any(|a| a == "stage_in") {
+                 let sname = types.msl_name(t);
+-                let fields = program.records.get(&sname).cloned().unwrap_or_default();
+-                for fld in &fields {
++                let fields = types.stage_in_fields(f, p);
++                for (fld, _) in fields.iter().filter(|(_, input)| *input) {
+                     ps.push(format!("{} __si_{}", fld.ty, fld.name));
+                 }
+-                args.push(format!("{}{{{}}}", sname, fields.iter().map(|f| format!("__si_{}", f.name)).collect::<Vec<_>>().join(", ")));
++                args.push(format!("{}{{{}}}", sname, fields.iter().map(|(f, input)| if *input { format!("__si_{}", f.name) } else { "{}".into() }).collect::<Vec<_>>().join(", ")));
+             } else if let Some(h) = handle_of(&p.desugared) {
+                 ps.push(format!("{}{}", handle_type(&h).unwrap(), p.name));
+                 args.push(format!("{}{{{}}}", p.desugared, p.name));
+@@ -155,6 +161,21 @@ pub fn entry_points(types: &Types, program: &Program) -> String {
+ mod tests {
+     use super::*;
+ 
++    #[test]
++    fn a_fragment_function_is_not_given_the_point_size() {
++        // probe ps: `struct V { float4 pos [[position]]; float size [[point_size]]; float a; };` as [[stage_in]]
++        let field = |name: &str, ty: &str, attrs: &[&str]| Param { name: name.into(), ty: ty.into(), desugared: ty.into(), attrs: attrs.iter().map(|a| a.to_string()).collect(), stage_in: false, coherent: None, count: None, tparam: false };
++        let function = |stage: &str| Function { name: "f".into(), stage: stage.into(), ty: "float4 (V)".into(), params: vec![field("in", "V", &["stage_in"])], attrs: vec![], ns: String::new(), call: "f".into() };
++        let records = [("V".to_string(), vec![field("pos", "float4", &["position"]), field("size", "float", &["point_size"]), field("a", "float", &[])])].into_iter().collect();
++        let program = Program { functions: vec![function("fragment")], records, ..Default::default() };
++        let types = Types { program: &program, layouts: Default::default() };
++        let out = entry_points(&types, &program);
++        assert!(out.contains("extern \"C\" float4 f(float4 __si_pos, float __si_a) { return ::f(V{__si_pos, {}, __si_a}); }"), "{out}");
++        assert_eq!(types.flat_params(&program.functions[0]).iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["pos", "a"]);
++        // (a vertex function's own input of that name is its input)
++        assert_eq!(types.flat_params(&function("vertex")).len(), 3);
++    }
++
+     #[test]
+     fn a_template_arguments_vector_type_is_spelled_as_cpp_takes_it() {
+         assert_eq!(vector_spelled("const device float * __attribute__((ext_vector_type(2)))"), "const device metal::__vector<float, 2> *");
+diff --git a/tools/apple_tools/crates/metal/src/externals.rs b/tools/apple_tools/crates/metal/src/externals.rs
+new file mode 100644
+index 00000000..b562dcf8
+--- /dev/null
++++ b/tools/apple_tools/crates/metal/src/externals.rs
+@@ -0,0 +1,459 @@
++//! Functions one source file declares and another defines (`float ext(float);`): metallib links them, as
++//! Xcode's does, each function's module getting the bodies it calls from the other files' modules. (There is
++//! no llvm-link among the tools the build stages: this works on the modules' text.) A body that is missing or
++//! defined twice is an error, as Xcode's is.
++
++use regex::{Captures, Regex};
++use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
++use std::sync::LazyLock;
++
++macro_rules! regex {
++    ($r:expr) => {{
++        static RE: LazyLock<Regex> = LazyLock::new(|| Regex::new($r).unwrap());
++        &*RE
++    }};
++}
++
++/// One module's text by what defines what. Symbols and types are named with their sigil and quotes as
++/// written (`@_Z3extf`, `%"struct.a::B"`).
++struct Text<'a> {
++    /// a function's definition or declaration (with its attribute comment), a global's or an alias's line
++    symbols: HashMap<&'a str, &'a str>,
++    types: BTreeMap<&'a str, &'a str>,
++    /// numbered metadata's and attribute groups' lines, by `!7` and `#7`
++    nodes: HashMap<&'a str, &'a str>,
++    /// the named metadata's entries, by name
++    named: BTreeMap<&'a str, Vec<&'a str>>,
++}
++
++/// What an entity's text refers to; strings are passed over whole.
++fn tokens() -> &'static Regex {
++    regex!(r#"[@%]"[^"]*"|[@%][-\w.$]+|"[^"]*"|[!#]\d+\b"#)
++}
++
++impl<'a> Text<'a> {
++    fn new(ir: &'a str) -> Text<'a> {
++        let mut t = Text { symbols: HashMap::new(), types: BTreeMap::new(), nodes: HashMap::new(), named: BTreeMap::new() };
++        let function = regex!(r#"^(?:define|declare) [^@]*(@"[^"]*"|@[-\w.$]+)\("#);
++        let global = regex!(r#"^(@"[^"]*"|@[-\w.$]+) = "#);
++        let ty = regex!(r#"^(%"[^"]*"|%[-\w.$]+) = type (.*)$"#);
++        let node = regex!(r"^(?:attributes )?([!#]\d+) = (.*)$");
++        let named = regex!(r"^(![A-Za-z][\w.]*) = !\{(.*)\}$");
++        // (each function from its attribute comment; `at` runs over the lines)
++        let (mut at, mut comment) = (0, None);
++        while at < ir.len() {
++            let end = ir[at..].find('\n').map_or(ir.len(), |e| at + e);
++            let line = &ir[at..end];
++            let mut next = (end + 1).min(ir.len());
++            if line.starts_with("; Function Attrs:") {
++                comment = Some(at);
++                at = next;
++                continue;
++            }
++            let start = comment.take().unwrap_or(at);
++            if let Some(c) = function.captures(line) {
++                if line.starts_with("define ") {
++                    next = ir[at..].find("\n}").map_or(ir.len(), |e| (at + e + 3).min(ir.len()));
++                }
++                t.symbols.insert(c.get(1).unwrap().as_str(), ir[start..next].trim_end());
++            } else if let Some(c) = global.captures(line) {
++                t.symbols.insert(c.get(1).unwrap().as_str(), line);
++            } else if let Some(c) = ty.captures(line) {
++                t.types.insert(c.get(1).unwrap().as_str(), c.get(2).unwrap().as_str());
++            } else if let Some(c) = node.captures(line) {
++                t.nodes.insert(c.get(1).unwrap().as_str(), c.get(2).unwrap().as_str());
++            } else if let Some(c) = named.captures(line) {
++                t.named.insert(c.get(1).unwrap().as_str(), regex!(r"!\d+").find_iter(c.get(2).unwrap().as_str()).map(|m| m.as_str()).collect());
++            }
++            at = next;
++        }
++        t
++    }
++
++    /// The definition's line of `sym`, unless it is only declared.
++    fn defined(&self, sym: &str) -> Option<&'a str> {
++        let head = head(self.symbols.get(sym)?);
++        (!head.starts_with("declare ") && !regex!(r"^@\S+ = (?:[a-z_]+ )*(?:external|available_externally) ").is_match(head)).then_some(head)
++    }
++
++    /// A definition other files see.
++    fn exports(&self, sym: &str) -> bool {
++        self.defined(sym).is_some_and(|h| !local(h))
++    }
++
++    /// A type spelled out, its own name and those in it without LLVM's numbers (`%struct.P.12` is
++    /// `%struct.P`): the same in two modules for what the source calls one type.
++    fn spelled(&self, ty: &str, inside: &mut Vec<String>) -> String {
++        let base = base(ty);
++        let Some(body) = self.types.get(ty) else { return ty.to_string() };
++        if inside.contains(&base) {
++            return base;
++        }
++        inside.push(base.clone());
++        let body = tokens().replace_all(body, |c: &Captures| self.spelled(&c[0], inside)).to_string();
++        inside.pop();
++        format!("{base}={{{body}}}")
++    }
++}
++
++/// An entity's own line: past a function's attribute comment.
++fn head(text: &str) -> &str {
++    text.lines().find(|l| !l.starts_with(';')).unwrap_or("")
++}
++
++fn local(head: &str) -> bool {
++    regex!(r"^(?:define|@\S+ =) (?:private|internal) ").is_match(head)
++}
++
++/// One definition among several is taken (an inline function's, a template instance's).
++fn merged(head: &str) -> bool {
++    regex!(r"^(?:define|@\S+ =) (?:linkonce|weak|common)").is_match(head)
++}
++
++fn base(ty: &str) -> String {
++    regex!(r#"\.\d+("?)$"#).replace(ty, "$1").to_string()
++}
++
++/// `sym` (`@f`, `@"ns::f"`, `%struct.P`) with a number no name in `taken` has.
++fn fresh(sym: &str, taken: &dyn Fn(&str) -> bool) -> String {
++    (1..).map(|k| match sym.strip_suffix('"') {
++        Some(open) => format!("{open}.{k}\""),
++        None => format!("{sym}.{k}"),
++    })
++    .find(|n| !taken(n))
++    .unwrap()
++}
++
++/// A function no source file defines: AIR's and LLVM's intrinsics, and the compiler's library (library.rs).
++fn built_in(sym: &str) -> bool {
++    ["@air.", "@llvm.", "@___metal_"].iter().any(|p| sym.starts_with(p))
++}
++
++/// Each of `modules` with the bodies of the functions it declares and other modules define.
++pub fn link_externals(modules: &[String]) -> Result<Vec<String>, String> {
++    let texts: Vec<Text> = modules.iter().map(|m| Text::new(m)).collect();
++    let mut owners: HashMap<&str, usize> = HashMap::new();
++    for (k, t) in texts.iter().enumerate() {
++        let mut symbols: Vec<&str> = t.symbols.keys().copied().filter(|s| !s.starts_with("@llvm.") && t.exports(s)).collect();
++        symbols.sort();
++        for s in symbols {
++            match owners.get(s) {
++                Some(&o) if !merged(texts[o].defined(s).unwrap()) => {
++                    if !merged(t.defined(s).unwrap()) {
++                        return Err(format!("multiple symbols ('{}')", &s[1..]));
++                    }
++                }
++                _ => {
++                    owners.insert(s, k);
++                }
++            }
++        }
++    }
++    let next = |t: &Text, sigil: char| t.nodes.keys().filter_map(|n| n.strip_prefix(sigil)?.parse::<usize>().ok()).max().map_or(0, |n| n + 1);
++    modules
++        .iter()
++        .enumerate()
++        .map(|(k, ir)| {
++            let import = Import {
++                texts: &texts,
++                owners: &owners,
++                into: k,
++                names: HashMap::new(),
++                taken: HashSet::new(),
++                types: BTreeMap::new(),
++                numbers: HashMap::new(),
++                next: [next(&texts[k], '!'), next(&texts[k], '#')],
++                queue: VecDeque::new(),
++            };
++            import.run(ir)
++        })
++        .collect()
++}
++
++struct Import<'a> {
++    texts: &'a [Text<'a>],
++    owners: &'a HashMap<&'a str, usize>,
++    into: usize,
++    /// what a module's symbol or type is called here
++    names: HashMap<(usize, &'a str), String>,
++    taken: HashSet<String>,
++    /// types brought: their names here, and what they are
++    types: BTreeMap<String, String>,
++    /// numbered metadata's and attribute groups' numbers here
++    numbers: HashMap<(usize, &'a str), String>,
++    /// the first of each unused here
++    next: [usize; 2],
++    /// entities still to be written: (module, symbol, type or number)
++    queue: VecDeque<(usize, &'a str)>,
++}
++
++impl<'a> Import<'a> {
++    fn run(mut self, ir: &str) -> Result<String, String> {
++        let own = &self.texts[self.into];
++        let mut wanted: Vec<&'a str> = own.symbols.keys().copied().filter(|s| !built_in(s) && own.defined(s).is_none()).collect();
++        // (in the order the module declares them)
++        wanted.sort_by_key(|s| own.symbols[s].as_ptr() as usize);
++        if wanted.is_empty() {
++            return Ok(ir.to_string());
++        }
++        for s in &wanted {
++            self.symbol(self.into, s)?;
++        }
++        let (mut functions, mut globals, mut types, mut nodes, mut groups) = (String::new(), String::new(), String::new(), String::new(), String::new());
++        let mut brought: BTreeMap<usize, BTreeSet<&'a str>> = BTreeMap::new();
++        let mut inits: Vec<String> = Vec::new();
++        loop {
++            while let Some((k, name)) = self.queue.pop_front() {
++                let t = &self.texts[k];
++                if let Some(body) = t.types.get(name) {
++                    let (n, body) = (self.names[&(k, name)].clone(), self.renamed(k, body)?);
++                    types += &format!("{n} = type {body}\n");
++                } else if let Some(body) = t.nodes.get(name) {
++                    let (n, body) = (self.numbers[&(k, name)].clone(), self.renamed(k, body)?);
++                    *(if n.starts_with('#') { &mut groups } else { &mut nodes }) += &format!("{}{n} = {body}\n", if n.starts_with('#') { "attributes " } else { "" });
++                } else {
++                    brought.entry(k).or_default().insert(name);
++                    let text = self.renamed(k, t.symbols[name])?;
++                    if name.starts_with('@') && t.symbols[name].starts_with('@') {
++                        globals += &format!("{text}\n");
++                    } else {
++                        functions += &format!("\n{text}\n");
++                    }
++                }
++            }
++            // a file's static initialiser, which sets the function constants (and the matrices) its functions
++            // read, comes when one of those does
++            let mut more = false;
++            for (&k, symbols) in &brought.clone() {
++                let Some(ctors) = self.texts[k].symbols.get("@llvm.global_ctors") else { continue };
++                for c in regex!(r#"\{ i32 \d+, void \(\)\* (@"[^"]*"|@[-\w.$]+), i8\* null \}"#).captures_iter(ctors) {
++                    let init = c.get(1).unwrap().as_str();
++                    let Some(text) = self.texts[k].symbols.get(init) else { continue };
++                    let sets = regex!(r#"\bstore [^\n]*?\* (?:getelementptr[^@\n]*|bitcast[^@\n]*)?(@"[^"]*"|@[-\w.$]+)"#).captures_iter(text).any(|s| symbols.contains(s.get(1).unwrap().as_str()));
++                    if sets && !symbols.contains(init) {
++                        let n = self.symbol(k, init)?;
++                        inits.push(c[0].replace(init, &n));
++                        more = true;
++                    }
++                }
++            }
++            if !more {
++                break;
++            }
++        }
++        // the named metadata's entries that name a global brought (a sampler's state)
++        let mut named: BTreeMap<&str, Vec<String>> = BTreeMap::new();
++        for (&k, symbols) in &brought {
++            for (&key, entries) in &self.texts[k].named {
++                if key.starts_with("!llvm.") || regex!(r"^!air\.(?:kernel|vertex|fragment|source_file_name|version|language_version|compile_options)$").is_match(key) {
++                    continue;
++                }
++                for &e in entries {
++                    let body = self.texts[k].nodes.get(e).copied().unwrap_or("");
++                    let globals: Vec<&str> = tokens().find_iter(body).map(|m| m.as_str()).filter(|m| m.starts_with('@')).collect();
++                    if !globals.is_empty() && globals.iter().all(|g| symbols.contains(g)) {
++                        let n = self.number(k, e);
++                        named.entry(key).or_default().push(n);
++                    }
++                }
++            }
++        }
++        while let Some((k, name)) = self.queue.pop_front() {
++            let body = self.renamed(k, self.texts[k].nodes[name])?;
++            nodes += &format!("{} = {body}\n", self.numbers[&(k, name)]);
++        }
++        // the module, without the declarations now defined
++        let mut out = String::with_capacity(ir.len() + functions.len());
++        let own_ctors = own.symbols.get("@llvm.global_ctors").copied();
++        for line in ir.lines() {
++            if line.starts_with("target triple") {
++                out += &format!("{line}\n\n{types}\n{globals}");
++                if own_ctors.is_none() && !inits.is_empty() {
++                    out += &ctors(&inits);
++                }
++            } else if line.starts_with("declare ") && wanted.iter().any(|w| line.contains(&format!("{w}("))) {
++                // (its attribute comment too)
++                if let Some(i) = out.trim_end().rfind('\n').filter(|&i| out[i + 1..].starts_with("; Function Attrs:")) {
++                    out.truncate(i + 1);
++                }
++            } else if Some(line) == own_ctors && !inits.is_empty() {
++                let mut all: Vec<String> = regex!(r"\{ i32 \d+, void \(\)\* [^{}]* \}").find_iter(line).map(|m| m.as_str().to_string()).collect();
++                all.append(&mut inits.clone());
++                out += &ctors(&all);
++            } else if let Some(more) = regex!(r"^(![A-Za-z][\w.]*) = !\{").captures(line).and_then(|c| named.remove(c.get(1).unwrap().as_str())) {
++                out += &format!("{}{}{}}}\n", &line[..line.len() - 1], if line.ends_with("{}") { "" } else { ", " }, more.join(", "));
++            } else {
++                out += line;
++                out.push('\n');
++            }
++        }
++        for (key, entries) in named {
++            out += &format!("{key} = !{{{}}}\n", entries.join(", "));
++        }
++        Ok(format!("{out}{functions}\n{groups}\n{nodes}"))
++    }
++
++    /// `text` of module `k`, everything it refers to under its name here (and brought, if it isn't here).
++    fn renamed(&mut self, k: usize, text: &'a str) -> Result<String, String> {
++        let (mut out, mut pos) = (String::new(), 0);
++        for m in tokens().find_iter(text) {
++            let t = m.as_str();
++            let new = match t.as_bytes()[0] {
++                b'@' => self.symbol(k, t)?,
++                b'%' if self.texts[k].types.contains_key(t) => self.ty(k, t),
++                b'!' | b'#' if self.texts[k].nodes.contains_key(t) => self.number(k, t),
++                _ => continue,
++            };
++            out += &text[pos..m.start()];
++            out += &new;
++            pos = m.end();
++        }
++        Ok(out + &text[pos..])
++    }
++
++    /// Module `k`'s symbol here: this module's own where it has it, else brought.
++    fn symbol(&mut self, k: usize, sym: &'a str) -> Result<String, String> {
++        if let Some(n) = self.names.get(&(k, sym)) {
++            return Ok(n.clone());
++        }
++        let own = &self.texts[self.into];
++        let name = if built_in(sym) {
++            if !own.symbols.contains_key(sym) && self.taken.insert(sym.to_string()) {
++                self.queue.push_back((k, sym));
++            }
++            sym.to_string()
++        } else {
++            // (a static of another file is that file's; everything else is the one definition's)
++            let owner = match self.texts[k].defined(sym) {
++                Some(h) if local(h) => k,
++                _ if own.exports(sym) => self.into,
++                _ => *self.owners.get(sym).ok_or_else(|| format!("Undefined symbol: {}", &sym[1..]))?,
++            };
++            if owner == self.into {
++                sym.to_string()
++            } else if owner != k {
++                self.symbol(owner, self.texts[owner].symbols.get_key_value(sym).unwrap().0)?
++            } else {
++                // another function or constant of this module may have its name
++                let taken = |n: &str| own.defined(n).is_some() || self.taken.contains(n);
++                let n = if taken(sym) { fresh(sym, &taken) } else { sym.to_string() };
++                self.taken.insert(n.clone());
++                self.queue.push_back((k, sym));
++                n
++            }
++        };
++        self.names.insert((k, sym), name.clone());
++        Ok(name)
++    }
++
++    /// Module `k`'s type here: the one the source calls the same, else brought.
++    fn ty(&mut self, k: usize, ty: &'a str) -> String {
++        if let Some(n) = self.names.get(&(k, ty)) {
++            return n.clone();
++        }
++        let own = &self.texts[self.into];
++        let spelled = self.texts[k].spelled(ty, &mut Vec::new());
++        let base = base(ty);
++        let same = own.types.keys().filter(|t| self::base(t) == base).find(|t| own.spelled(t, &mut Vec::new()) == spelled).map(|t| t.to_string());
++        let same = same.or_else(|| self.types.iter().find(|(_, s)| **s == spelled).map(|(n, _)| n.clone()));
++        let name = same.unwrap_or_else(|| {
++            let taken = |n: &str| own.types.contains_key(n) || self.types.contains_key(n);
++            let n = if taken(ty) { fresh(&base, &taken) } else { ty.to_string() };
++            self.types.insert(n.clone(), spelled);
++            self.queue.push_back((k, ty));
++            n
++        });
++        self.names.insert((k, ty), name.clone());
++        name
++    }
++
++    /// Module `k`'s metadata node or attribute group here: a number of its own (LLVM's reader makes equal
++    /// nodes one).
++    fn number(&mut self, k: usize, node: &'a str) -> String {
++        if let Some(n) = self.numbers.get(&(k, node)) {
++            return n.clone();
++        }
++        let sigil = if node.starts_with('!') { "!" } else { "#" };
++        let next = &mut self.next[(sigil == "#") as usize];
++        let n = format!("{sigil}{next}");
++        *next += 1;
++        self.numbers.insert((k, node), n.clone());
++        self.queue.push_back((k, node));
++        n
++    }
++}
++
++fn ctors(inits: &[String]) -> String {
++    let ty = "{ i32, void ()*, i8* }";
++    let list: Vec<String> = inits.iter().map(|i| format!("{ty} {i}")).collect();
++    format!("@llvm.global_ctors = appending global [{} x {ty}] [{}]\n", inits.len(), list.join(", "))
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    const TRIPLE: &str = "target triple = \"air64_v24-apple-ios15.0.0\"\n";
++
++    fn module(body: &str) -> String {
++        format!("{TRIPLE}\n{body}")
++    }
++
++    #[test]
++    fn a_declared_function_gets_its_body_from_the_file_defining_it() {
++        // (what it refers to comes with it: its file's statics under names of their own, its types as this file's
++        // where the source calls them the same, its metadata and attributes renumbered)
++        let a = module(concat!(
++            "%struct.P = type { <4 x float>, float }\n%struct.R = type { i32 }\n",
++            "@_ZL1w = internal unnamed_addr addrspace(2) constant [1 x float] zeroinitializer\n",
++            "; Function Attrs: nounwind\ndefine void @ka(%struct.P addrspace(1)* %0) #0 {\n  %2 = call float @_Z3extP1P(%struct.P addrspace(1)* %0) #1, !tbaa !1\n  ret void\n}\n\n",
++            "; Function Attrs: convergent\ndeclare float @_Z3extP1P(%struct.P addrspace(1)*) #1\n\n",
++            "attributes #0 = { nounwind }\nattributes #1 = { convergent }\n\n!air.kernel = !{!0}\n!0 = !{void (%struct.P addrspace(1)*)* @ka}\n!1 = !{!\"a\"}\n"
++        ));
++        let b = module(concat!(
++            "%struct.R = type { float }\n%struct.P.3 = type { <4 x float>, float }\n",
++            "@_ZL1w = internal unnamed_addr addrspace(2) constant [1 x float] [float 1.000000e+00]\n@__air_sampler_state = internal addrspace(2) constant i64 7\n",
++            "; Function Attrs: nounwind readnone\ndefine float @_Z3extP1P(%struct.P.3 addrspace(1)* %0) local_unnamed_addr #0 {\n  %2 = load float, float addrspace(2)* getelementptr ([1 x float], [1 x float] addrspace(2)* @_ZL1w, i64 0, i64 0), !tbaa !2\n  %3 = alloca %struct.R\n  %4 = call float @air.sample(i64 addrspace(2)* @__air_sampler_state) #1\n  %5 = call float @_Z5otherf(float %2)\n  ret float %2\n}\n\n",
++            "declare float @air.sample(i64 addrspace(2)*) #1\n\ndeclare float @_Z5otherf(float)\n\ndefine float @_Z6unusedf(float %0) {\n  ret float %0\n}\n\n",
++            "attributes #0 = { nounwind readnone }\nattributes #1 = { nounwind }\n\n!air.sampler_states = !{!1}\n!0 = !{!\"z\"}\n!1 = !{!\"air.sampler_state\", i64 addrspace(2)* @__air_sampler_state}\n!2 = !{!0, !0, i64 0}\n"
++        ));
++        let c = module("define float @_Z5otherf(float %0) {\n  ret float %0\n}\n");
++        let out = &link_externals(&[a, b.clone(), c.clone()]).unwrap()[0];
++        for expected in [
++            "define float @_Z3extP1P(%struct.P addrspace(1)* %0) local_unnamed_addr #2 {",
++            "[1 x float] addrspace(2)* @_ZL1w.1, i64 0, i64 0), !tbaa !2\n",
++            "@_ZL1w.1 = internal unnamed_addr addrspace(2) constant [1 x float] [float 1.000000e+00]",
++            "%struct.R.1 = type { float }",
++            "alloca %struct.R.1\n",
++            "declare float @air.sample(i64 addrspace(2)*) #3",
++            "define float @_Z5otherf(float %0) {",
++            "attributes #2 = { nounwind readnone }",
++            "!2 = !{!3, !3, i64 0}",
++            "!3 = !{!\"z\"}",
++            "!air.sampler_states = !{!4}",
++            "!4 = !{!\"air.sampler_state\", i64 addrspace(2)* @__air_sampler_state}",
++        ] {
++            assert!(out.contains(expected), "{expected}: {out}");
++        }
++        assert!(!out.contains("declare float @_Z3ext") && !out.contains("; Function Attrs: convergent\n") && !out.contains("unused") && !out.contains("struct.P.3"), "{out}");
++        // a body that is missing or there twice is no library, as with Xcode's metallib
++        assert_eq!(link_externals(&[b.clone()]).unwrap_err(), "Undefined symbol: _Z5otherf");
++        assert_eq!(link_externals(&[b, c.clone(), c]).unwrap_err(), "multiple symbols ('_Z5otherf')");
++    }
++
++    #[test]
++    fn a_function_constant_comes_with_its_files_initialiser() {
++        let ctor = |f: &str| format!("@llvm.global_ctors = appending global [1 x {{ i32, void ()*, i8* }}] [{{ i32, void ()*, i8* }} {{ i32 65535, void ()* @{f}, i8* null }}]\n");
++        let init = |f: &str, c: &str| format!("@_ZL1{c} = internal unnamed_addr addrspace(2) global i8 undef\n@{c}.MTL_FC_INIT_0_b = linkonce_odr hidden addrspace(2) externally_initialized constant i8 undef\n\ndefine internal void @{f}() section \"air.static_init\" {{\n  %1 = load i8, i8 addrspace(2)* @{c}.MTL_FC_INIT_0_b\n  store i8 %1, i8 addrspace(2)* @_ZL1{c}\n  ret void\n}}\n");
++        let b = module(&format!("{}{}\ndefine i8 @ext() {{\n  %1 = load i8, i8 addrspace(2)* @_ZL1c\n  ret i8 %1\n}}\n\ndefine i8 @plain() {{\n  ret i8 1\n}}\n", ctor("init.b"), init("init.b", "c")));
++        let own = module(&format!("{}{}\ndeclare i8 @ext()\n", ctor("init.a"), init("init.a", "d")));
++        let out = &link_externals(&[own, b.clone()]).unwrap()[0];
++        assert!(out.contains("@llvm.global_ctors = appending global [2 x { i32, void ()*, i8* }] [{ i32, void ()*, i8* } { i32 65535, void ()* @init.a, i8* null }, { i32, void ()*, i8* } { i32 65535, void ()* @init.b, i8* null }]"), "{out}");
++        assert!(out.contains("define internal void @init.b()") && out.contains("@c.MTL_FC_INIT_0_b = linkonce_odr"), "{out}");
++        // none of its own: the other file's alone; and none for a function that reads no constant
++        let out = &link_externals(&[module("declare i8 @ext()\n"), b.clone()]).unwrap()[0];
++        assert!(out.contains("appending global [1 x { i32, void ()*, i8* }] [{ i32, void ()*, i8* } { i32 65535, void ()* @init.b, i8* null }]"), "{out}");
++        let out = &link_externals(&[module("declare i8 @plain()\n"), b]).unwrap()[0];
++        assert!(!out.contains("init.b"), "{out}");
++    }
++}
+diff --git a/tools/apple_tools/crates/metal/src/ir.rs b/tools/apple_tools/crates/metal/src/ir.rs
+index 35d0c305..c7bb5c65 100644
+--- a/tools/apple_tools/crates/metal/src/ir.rs
++++ b/tools/apple_tools/crates/metal/src/ir.rs
+@@ -494,7 +494,9 @@ pub fn direct_struct_returns(ir: &str, types: &Types, functions: &[Function]) ->
+ pub type ConstantEntry = (u32, String, String);
+ 
+ /// Give function constants AIR's shape: initializer globals, static init.
+-pub fn function_constants(ir: &str) -> (String, Vec<ConstantEntry>) {
++pub fn function_constants(ir: &str, air: (u32, u32)) -> (String, Vec<ConstantEntry>) {
++    // (the initialisers' section is AIR 2.5's: Xcode 27.1 at ios14.0 to ios26.0)
++    let section = if air >= (2, 5) { ", section \"air.fc_initializer\"" } else { "" };
+     let mut ir = ir.to_string();
+     let mut entries = Vec::new();
+     let caps: Vec<(String, u32, String, String, String)> = regex!(r"(?m)^@__msl_fcinit_(\d+)_(\w+) = external (?:dso_local )?addrspace\(2\) global (.*?), align (\d+)$")
+@@ -504,7 +506,7 @@ pub fn function_constants(ir: &str) -> (String, Vec<ConstantEntry>) {
+     for (whole, idx, name, lty, align) in caps {
+         ir = ir.replace(
+             &whole,
+-            &format!("@__msl_fcinit_{idx}_{name} = linkonce_odr hidden addrspace(2) externally_initialized constant {lty} undef, section \"air.fc_initializer\", align {align}"),
++            &format!("@__msl_fcinit_{idx}_{name} = linkonce_odr hidden addrspace(2) externally_initialized constant {lty} undef{section}, align {align}"),
+         );
+         entries.push((idx, name, lty));
+     }
+diff --git a/tools/apple_tools/crates/metal/src/lib.rs b/tools/apple_tools/crates/metal/src/lib.rs
+index 1ecb2d99..f91b9e73 100644
+--- a/tools/apple_tools/crates/metal/src/lib.rs
++++ b/tools/apple_tools/crates/metal/src/lib.rs
+@@ -12,6 +12,7 @@ pub mod container;
+ pub mod descriptors;
+ pub mod driver;
+ pub mod entry;
++pub mod externals;
+ pub mod intrinsics;
+ pub mod ir;
+ pub mod library;
+diff --git a/tools/apple_tools/crates/metal/src/library.rs b/tools/apple_tools/crates/metal/src/library.rs
+index 6caf4401..46a6ba80 100644
+--- a/tools/apple_tools/crates/metal/src/library.rs
++++ b/tools/apple_tools/crates/metal/src/library.rs
+@@ -4,11 +4,12 @@
+ //! its descriptors and function constants.
+ 
+ use crate::container::{block, tagged, wrap, Function, Library};
++use crate::externals::link_externals;
+ use crate::target::Target;
+ use crate::text::{find_define, split_args};
+ use crate::types::mtl_data_type;
+ use regex::{Captures, Regex};
+-use std::collections::HashMap;
++use std::collections::{HashMap, HashSet};
+ use std::sync::LazyLock;
+ 
+ macro_rules! regex {
+@@ -47,7 +48,8 @@ fn unquote(s: &str) -> &str {
+ }
+ 
+ /// One function's public metadata, as Xcode's metallib writes it.
+-fn public(ir: &str, m: &Module, name: &str, stage: &str, descs: &[String]) -> Vec<u8> {
++/// `reads`: the symbols it refers to, and those the functions it calls do.
++fn public(ir: &str, m: &Module, name: &str, stage: &str, descs: &[String], reads: &HashSet<&str>) -> Vec<u8> {
+     let (sig, body) = find_define(ir, name).unwrap_or(("", ""));
+     let pnames: Vec<String> = split_args(sig).iter().map(|a| a.rsplit(' ').next().unwrap().to_string()).collect();
+     let used = |k: usize| pnames.get(k).map(|n| Regex::new(&format!(r"{}\b", regex::escape(n))).unwrap().is_match(body)).unwrap_or(true);
+@@ -77,7 +79,7 @@ fn public(ir: &str, m: &Module, name: &str, stage: &str, descs: &[String]) -> Ve
+             tags.push(tagged(b"VATY", &t));
+         }
+     }
+-    // function constants this function reads, in index order: and those its arguments' predicates are
++    // function constants this function reads, itself or in a function it calls, in index order: and those its arguments' predicates are
+     // set from (a constant only an argument is bound on, `use_mode = mode > 1`'s mode: probe q58, 2026-12-21)
+     let pred_inits = {
+         let mut preds = std::collections::BTreeSet::new();
+@@ -90,7 +92,11 @@ fn public(ir: &str, m: &Module, name: &str, stage: &str, descs: &[String]) -> Ve
+             preds.extend(regex!(r"@(__metal_implicit_fc_pred_\d+)\b").captures_iter(n).map(|c| c[1].to_string()));
+             todo.extend(regex!(r"![0-9]+").find_iter(n).map(|x| x.as_str().to_string()));
+         }
+-        predicate_inits(ir, &preds)
++        // (and those a constant computed from them is, `constant int n = wide ? 4 : 2;`)
++        if m.named.contains_key("air.function_constants") {
++            preds.extend(reads.iter().map(|s| s.to_string()));
++        }
++        predicate_inits(ir, preds)
+     };
+     let mut cnst = Vec::new();
+     for r in m.named.get("air.function_constants").into_iter().flatten() {
+@@ -104,8 +110,7 @@ fn public(ir: &str, m: &Module, name: &str, stage: &str, descs: &[String]) -> Ve
+         // the constant's global: `_ZL<n><name>`, or `_ZN<ns parts…>L<n><name>E` for `ns::name` (MetalPetal's)
+         let parts: Vec<&str> = cname.split("::").collect();
+         let mangled = if parts.len() == 1 { format!("_ZL{}{}", cname.len(), cname) } else { format!("_ZN{}L{}{}E", parts[..parts.len() - 1].iter().map(|p| format!("{}{}", p.len(), p)).collect::<String>(), parts[parts.len() - 1].len(), parts[parts.len() - 1]) };
+-        let copy = Regex::new(&format!(r"@{}\b", regex::escape(&mangled))).unwrap();
+-        if !copy.is_match(body) && !pred_inits.contains(&init) && !pred_inits.contains(&mangled) {
++        if !reads.contains(mangled.as_str()) && !pred_inits.contains(&init) && !pred_inits.contains(&mangled) {
+             continue;
+         }
+         let checked = ir.lines().any(|l| l.contains("air.is_function_constant_defined(") && l.contains(&format!("@{init}")));
+@@ -126,9 +131,10 @@ fn public(ir: &str, m: &Module, name: &str, stage: &str, descs: &[String]) -> Ve
+     block(&tags)
+ }
+ 
+-/// The function constants' initializers the static initializer sets `preds` from: what each predicate's
++/// The function constants' initializers the static initializer sets `preds` from (argument predicates, and
++/// constants computed from function constants): what each one's
+ /// stored value is computed from, back to the loads.
+-fn predicate_inits(ir: &str, preds: &std::collections::BTreeSet<String>) -> std::collections::HashSet<String> {
++fn predicate_inits(ir: &str, mut preds: std::collections::BTreeSet<String>) -> std::collections::HashSet<String> {
+     let mut out = std::collections::HashSet::new();
+     if preds.is_empty() {
+         return out;
+@@ -141,7 +147,9 @@ fn predicate_inits(ir: &str, preds: &std::collections::BTreeSet<String>) -> std:
+         at = e;
+         let f = &ir[s..e];
+         let defs: HashMap<&str, &str> = f.lines().filter_map(|l| regex!(r"^\s*(%[\w.]+) = (.*)$").captures(l).map(|c| (c.get(1).unwrap().as_str(), c.get(2).unwrap().as_str()))).collect();
+-        for c in regex!(r"store i8 (%[\w.]+), i8 addrspace\(2\)\* @(__metal_implicit_fc_pred_\d+),").captures_iter(f) {
++        // (the last first: one may be computed from another set before it)
++        let stores: Vec<Captures> = regex!(r"(?m)^\s*store [^\n]*?(%[\w.]+), [^\n,]* addrspace\(2\)\* @([\w.]+)(?:,|$)").captures_iter(f).collect();
++        for c in stores.iter().rev() {
+             if !preds.contains(&c[2]) {
+                 continue;
+             }
+@@ -151,7 +159,9 @@ fn predicate_inits(ir: &str, preds: &std::collections::BTreeSet<String>) -> std:
+                     continue;
+                 }
+                 let Some(d) = defs.get(v) else { continue };
+-                out.extend(regex!(r"@([\w.]+)").captures_iter(d).map(|g| g[1].to_string()).filter(|g| !g.starts_with("air.")));
++                let from: Vec<String> = regex!(r"@([\w.]+)").captures_iter(d).map(|g| g[1].to_string()).filter(|g| !g.starts_with("air.")).collect();
++                preds.extend(from.iter().cloned());
++                out.extend(from);
+                 todo.extend(regex!(r"%[\w.]+").find_iter(d).map(|x| x.as_str()));
+             }
+         }
+@@ -186,6 +196,19 @@ pub struct Split {
+ }
+ 
+ impl Split {
++    /// The symbols `name`'s definition refers to, and those theirs do.
++    fn reads(&self, name: &str) -> HashSet<&str> {
++        let (mut seen, mut todo) = (HashSet::new(), vec![name]);
++        while let Some(s) = todo.pop() {
++            for r in self.by_sym.get(s).into_iter().flatten().flat_map(|&i| self.refs[i].keys()) {
++                if seen.insert(r.as_str()) {
++                    todo.push(r);
++                }
++            }
++        }
++        seen
++    }
++
+     pub fn new(ir: &str) -> Split {
+     let mut header = Vec::new();
+     let mut entities: Vec<(Option<String>, String)> = Vec::new();
+@@ -482,6 +505,28 @@ fn merge_isomorphic_types(ir: &str) -> String {
+ mod type_merge_tests {
+     use super::merge_isomorphic_types;
+ 
++    #[test]
++    fn a_function_constant_is_the_entry_points_whatever_reads_it_for_it() {
++        // (without it in the metallib, no pipeline: "unresolved function constants")
++        let ir = concat!(
++            "target triple = \"air64_v24-apple-ios15.0.0\"\n\n",
++            "@_ZL4kind = internal unnamed_addr addrspace(2) global i32 undef, align 4\n",
++            "@_Z4kind.MTL_FC_INIT_0_i = internal addrspace(2) externally_initialized constant i32 undef, align 4\n\n",
++            "define void @f() {\n  %1 = call i32 @_ZL5shapev()\n  ret void\n}\n\ndefine void @g() {\n  ret void\n}\n\n",
++            "define internal i32 @_ZL5shapev() {\n  %1 = load i32, i32 addrspace(2)* @_ZL4kind, align 4\n  ret i32 %1\n}\n\n",
++            // (h reads one computed from it)
++            "@_ZL1n = internal unnamed_addr addrspace(2) global i32 undef, align 4\n\ndefine void @h() {\n  %1 = load i32, i32 addrspace(2)* @_ZL1n, align 4\n  ret void\n}\n\n",
++            "define internal void @init() section \"air.static_init\" {\n  %1 = load i32, i32 addrspace(2)* @_Z4kind.MTL_FC_INIT_0_i, align 4\n  store i32 %1, i32 addrspace(2)* @_ZL4kind, align 4\n  %2 = mul i32 %1, 2\n  store i32 %2, i32 addrspace(2)* @_ZL1n, align 4\n  ret void\n}\n\n",
++            "!air.fragment = !{!0, !1, !4}\n!4 = !{void ()* @h, !2, !2}\n!air.function_constants = !{!3}\n!0 = !{void ()* @f, !2, !2}\n!1 = !{void ()* @g, !2, !2}\n!2 = !{}\n!3 = !{i32 addrspace(2)* @_Z4kind.MTL_FC_INIT_0_i, !\"int\", !\"kind\", i32 0}\n"
++        );
++        let library = super::link(&[ir.to_string()], &|m| Ok(m.as_bytes().to_vec()), None).unwrap();
++        let at: Vec<usize> = library.windows(4).enumerate().filter(|(_, w)| *w == b"CNST").map(|(i, _)| i).collect();
++        assert_eq!(at.len(), 2, "f's and h's, not g's");
++        for at in at {
++            assert_eq!(&library[at + 4..at + 15], [&[11u8, 0, 1, 0][..], b"kind\0", &[29, 0]].concat());
++        }
++    }
++
+     #[test]
+     fn isomorphic_types_with_one_name_are_one_type() {
+         let ir = "%\"struct.T.58\" = type { %\"struct.M.59\", %\"struct.M.60\" }\n%\"struct.M.59\" = type { [4 x float] }\n%\"struct.M.60\" = type { [4 x float] }\n%\"struct.M.6\" = type { [2 x float] }\n%struct.N.1 = type { i32 }\n%struct.N.2 = type { i64 }\ndefine void @f(%\"struct.M.60\"* %p, %\"struct.M.6\"* %q) {\n  ret void\n}\n";
+@@ -492,13 +537,13 @@ mod type_merge_tests {
+     }
+ }
+ 
+-/// `ir`: each module's text (llvm-dis); `assemble`: one function's module text -> its bitcode.
++/// `modules`: each module's text (llvm-dis), whose functions may call one another's; `assemble`: one function's module text -> its bitcode.
+ /// `library`: the library module's text for a target (driver::compile_library), for the
+ /// `___metal_*` functions a module declares; None links without bodies.
+ pub fn link(modules: &[String], assemble: &dyn Fn(&str) -> Result<Vec<u8>, String>, library: Option<&dyn Fn(&Target) -> Result<String, String>>) -> Result<Vec<u8>, String> {
+     let mut lib = Library { header: [0; 6], modules: Vec::new(), functions: Vec::new() };
+     let mut libraries: HashMap<String, String> = HashMap::new();
+-    for (mi, ir) in modules.iter().enumerate() {
++    for (mi, ir) in link_externals(modules)?.iter().enumerate() {
+         let triple = regex!(r#"target triple = "([^"]*)""#).captures(ir).ok_or("a module without a target triple")?[1].to_string();
+         let target = Target::from_triple(&triple)?;
+         let with_bodies: String;
+@@ -528,7 +573,7 @@ pub fn link(modules: &[String], assemble: &dyn Fn(&str) -> Result<Vec<u8>, Strin
+                 // each function gets a module of its own
+                 let sym = if name.contains("::") { format!("\"{name}\"") } else { name.clone() };
+                 lib.modules.push(wrap(&assemble(&split.extract(&sym))?));
+-                lib.functions.push(Function { name: name.clone(), kind, module: lib.modules.len() - 1, air, lang, public: public(ir, &m, &sym, stage, &descs) });
++                lib.functions.push(Function { name: name.clone(), kind, module: lib.modules.len() - 1, air, lang, public: public(ir, &m, &sym, stage, &descs, &split.reads(&sym)) });
+             }
+         }
+     }
+@@ -665,12 +710,12 @@ mod predicate_tests {
+         // probe q58: `use_mode = mode > 1`, and a constant only an argument is bound on
+         let ir = "define internal void @_GLOBAL__sub_I_q() #0 section \"air.static_init\" {\n  %1 = load i8, i8 addrspace(2)* @_Z1a.MTL_FC_INIT_0_b, align 1\n  store i8 %1, i8 addrspace(2)* @_ZL1a, align 1\n  %2 = load i32, i32 addrspace(2)* @_Z4mode.MTL_FC_INIT_3_i, align 4\n  %3 = icmp sgt i32 %2, 1\n  %4 = zext i1 %3 to i8\n  %5 = tail call i8 @air.normalize_function_constant_predicate.i8(i8 %1)\n  store i8 %5, i8 addrspace(2)* @__metal_implicit_fc_pred_0, align 1\n  %6 = tail call i8 @air.normalize_function_constant_predicate.i8(i8 %4)\n  store i8 %6, i8 addrspace(2)* @__metal_implicit_fc_pred_1, align 1\n  ret void\n}\n";
+         let one = |p: &str| {
+-            let mut v: Vec<String> = predicate_inits(ir, &[p.to_string()].into_iter().collect()).into_iter().collect();
++            let mut v: Vec<String> = predicate_inits(ir, [p.to_string()].into_iter().collect()).into_iter().collect();
+             v.sort();
+             v
+         };
+         assert_eq!(one("__metal_implicit_fc_pred_0"), vec!["_Z1a.MTL_FC_INIT_0_b"]);
+         assert_eq!(one("__metal_implicit_fc_pred_1"), vec!["_Z4mode.MTL_FC_INIT_3_i"]);
+-        assert!(predicate_inits(ir, &Default::default()).is_empty());
++        assert!(predicate_inits(ir, Default::default()).is_empty());
+     }
+ }
+diff --git a/tools/apple_tools/crates/metal/src/mangle.rs b/tools/apple_tools/crates/metal/src/mangle.rs
+index c6d6d20e..3741a8cb 100644
+--- a/tools/apple_tools/crates/metal/src/mangle.rs
++++ b/tools/apple_tools/crates/metal/src/mangle.rs
+@@ -21,7 +21,7 @@ macro_rules! regex {
+ /// `decls` of clang's JSON AST as it's read, keeping only what isn't scanned yet (an MLX source's AST
+ /// is hundreds of megabytes, which read whole and copied came to gigabytes).
+ pub fn decls_from(mut r: impl std::io::Read) -> std::io::Result<Vec<(String, String, String)>> {
+-    let kind = regex!(r#""kind": "(?:FunctionDecl|CXXMethodDecl)","#);
++    let kind = regex!(r#""kind": "(?:FunctionDecl|CXXMethodDecl|CXXConstructorDecl)","#);
+     let triple = regex!(r#""name": "([^"]*)",\s*"mangledName": "([^"]*)",\s*"type": \{\s*"qualType": "((?:[^"\\]|\\.)*)""#);
+     let (mut out, mut buf, mut chunk) = (Vec::new(), String::new(), vec![0u8; 1 << 20]);
+     let mut pending: Vec<u8> = Vec::new();
+@@ -67,7 +67,7 @@ pub fn decls_from(mut r: impl std::io::Read) -> std::io::Result<Vec<(String, Str
+ pub fn decls(json: &str) -> Vec<(String, String, String)> {
+     // each function's kind, then the first name, mangled name and type after it (one regex spanning
+     // both, `[\s\S]*?` between, took minutes on MLX's ASTs)
+-    let kind = regex!(r#""kind": "(?:FunctionDecl|CXXMethodDecl)","#);
++    let kind = regex!(r#""kind": "(?:FunctionDecl|CXXMethodDecl|CXXConstructorDecl)","#);
+     let triple = regex!(r#""name": "([^"]*)",\s*"mangledName": "([^"]*)",\s*"type": \{\s*"qualType": "((?:[^"\\]|\\.)*)""#);
+     let (mut out, mut pos) = (Vec::new(), 0);
+     while let Some(k) = kind.find_at(json, pos) {
+@@ -217,7 +217,9 @@ pub fn user_functions(with_spaces: &[(String, String, String)], flat: &[(String,
+     let mut out = HashMap::new();
+     for (n, m) in flat {
+         let k = seen.entry(n).or_insert(0);
+-        let pair = if collapsed.contains(n.as_str()) {
++        // (a constructor, whose class's implicit ones the two passes needn't declare alike, pairs so too)
++        let constructor = regex!(r"^_ZN.*C1E").is_match(m) && m.contains(&format!("{}{n}", n.len()));
++        let pair = if constructor || collapsed.contains(n.as_str()) {
+             match by_bare.get(&(n.as_str(), bare(m))).map(|v| v.as_slice()) {
+                 Some([one]) => Some(*one),
+                 _ => {
+@@ -230,7 +232,12 @@ pub fn user_functions(with_spaces: &[(String, String, String)], flat: &[(String,
+         };
+         if let Some((a, t)) = pair {
+             if a.contains("U3AS") || a.contains("DF16_") || t.contains("__attribute__((noderef))") {
+-                out.insert(m.clone(), Xcode { name: xcode_spelling(a), spaces: param_spaces(t), inner: param_inner_spaces(t) });
++                let x = Xcode { name: xcode_spelling(a), spaces: param_spaces(t), inner: param_inner_spaces(t) };
++                // (clang's AST names a constructor's complete object one; the base object one is a function too)
++                if constructor {
++                    out.insert(m.replacen("C1E", "C2E", 1), Xcode { name: x.name.replacen("C1E", "C2E", 1), ..x.clone() });
++                }
++                out.insert(m.clone(), x);
+             }
+         }
+         *k += 1;
+diff --git a/tools/apple_tools/crates/metal/src/rewrite.rs b/tools/apple_tools/crates/metal/src/rewrite.rs
+index d197ad63..01ab1a42 100644
+--- a/tools/apple_tools/crates/metal/src/rewrite.rs
++++ b/tools/apple_tools/crates/metal/src/rewrite.rs
+@@ -57,12 +57,12 @@ pub fn rewrite(src: &str, ast_mode: bool, mangle: bool, air: (u32, u32)) -> Resu
+     let src = &replace_all(src, regex!(r"\bcoherent\s*\(\s*(system|device|__attribute__\(\(address_space\(1\)\)\)|)\s*\)"), |c| {
+         format!("__MSL_ATTR(\"msl:coherent({})\")", if &c[1] == "system" { "system" } else { "device" })
+     });
+-    let mut s = attributes(src);
++    let mut s = simd_vector_names(&attributes(src));
+     // the AST pass reads instances' signatures alone: their bodies, in address spaces our
+     // stdlib's flat functions don't take, would make the specializations invalid
+     s = host_names(&s, &mut r.instances, !(ast_mode && !mangle));
+     s = member_address_spaces(&s);
+-    s = array_parameters(&s);
++    s = array_parameters(&array_attributes(&s));
+     s = threadgroup_locals(&s, ast_mode);
+     if !ast_mode {
+         s = flat_duplicates(&s);
+@@ -73,6 +73,7 @@ pub fn rewrite(src: &str, ast_mode: bool, mangle: bool, air: (u32, u32)) -> Resu
+         format!("static __MSL_ATTR(\"msl.stage:{}\") __attribute__((always_inline, used))", &c[1])
+     });
+     s = function_constants(&s, &mut r)?;
++    s = integral_constants(&s);
+     s = program_scope_constants(&s);
+     s = direct_init(&s);
+     // (not a declarator's parentheses: `thread float2 (*b)[2]`)
+@@ -297,6 +298,71 @@ fn host_names(src: &str, out: &mut Vec<Instance>, bodies: bool) -> String {
+     res
+ }
+ 
++/// simd/vector_types.h's C names (`vector_float2`, `simd_float2`), which metal_stdlib brings, as MSL's own
++/// (`float2`): the same types, whose constructors and casts the rewrites below know by those names.
++fn simd_vector_names(src: &str) -> String {
++    // (a string literal, a host name or a line marker's path, is left as written)
++    replace_all(src, regex!(r#""(?:[^"\\\n]|\\.)*"|\b(?:vector_((?:bool|char|uchar|short|ushort|int|uint|long|ulong|half|float)[234])|simd_((?:bool|char|uchar|short|ushort|int|uint|long|ulong|half|bfloat|float)[234]))\b"#), |c| {
++        c.get(1).or(c.get(2)).map_or(&c[0], |m| m.as_str()).to_string()
++    })
++}
++
++/// A program-scope `constant` integer initialised by a constant expression is itself one, in MSL as in C++:
++/// it sizes arrays (`constant int N = 7; constant float w[N] = {...};`), is a template argument or a case.
++/// Clang takes only a const integer so, not our `static` or address-space-qualified one: those are made const.
++/// One whose initialiser may be dynamic (a function constant, a call) stays as it is, as
++/// program_scope_constants says.
++fn integral_constants(src: &str) -> String {
++    let integer = regex!(r"^(?:metal::)?(?:bool|(?:signed\s+|unsigned\s+)?(?:char|short|int|long)|signed|unsigned|uchar|ushort|uint|ulong|u?int(?:8|16|32|64)_t|size_t|ptrdiff_t|u?intptr_t)$");
++    // enumerations' and integer typedefs' names
++    let mut types: BTreeSet<String> = BTreeSet::new();
++    // names that are constant expressions: enumerators and constexpr variables, and these constants as they come
++    let mut known: BTreeSet<String> = BTreeSet::new();
++    for c in regex!(r"\benum\b(?:\s+(?:class|struct)\b)?\s*([A-Za-z_]\w*)?\s*(?::[\w\s:]+)?\{([^{}]*)\}").captures_iter(src) {
++        types.extend(c.get(1).map(|m| m.as_str().to_string()));
++        known.extend(split_args(&c[2]).iter().filter_map(|e| regex!(r"^\s*(?:#[^\n]*\n\s*)*([A-Za-z_]\w*)").captures(e).map(|c| c[1].to_string())));
++    }
++    for c in regex!(r"\btypedef\s+([\w:]+(?:\s+\w+)?)\s+([A-Za-z_]\w*)\s*;").captures_iter(src).filter(|c| integer.is_match(&c[1])) {
++        types.insert(c[2].to_string());
++    }
++    for c in regex!(r"\busing\s+([A-Za-z_]\w*)\s*=\s*([\w:]+(?:\s+\w+)?)\s*;").captures_iter(src).filter(|c| integer.is_match(&c[2])) {
++        types.insert(c[1].to_string());
++    }
++    for c in regex!(r"\bconstexpr\b[^;={}()]*?([A-Za-z_]\w*)\s*[={]").captures_iter(src) {
++        known.insert(c[1].to_string());
++    }
++    let is_type = |t: &str| integer.is_match(t) || types.contains(t.rsplit("::").next().unwrap());
++    let decl = regex!(r"\b((?:(?:static|const|constexpr)\s+)*)(__msl_constant|__attribute__\(\(address_space\(2\)\)\))(\s+(?:(?:static|const|constexpr)\s+)*)((?:unsigned\s+|signed\s+)?[A-Za-z_][\w:]*)(\s+[A-Za-z_]\w*\s*[={][^;]*;)");
++    replace_all(src, decl, |c| {
++        let mut constant = true;
++        for d in split_args(c[5].trim_end_matches(';')) {
++            let Some(m) = regex!(r"(?s)^\s*([A-Za-z_]\w*)\s*(?:=\s*(.*?)|\{(.*)\})\s*$").captures(&d) else {
++                constant = false;
++                break;
++            };
++            let init = regex!(r"\b(?:sizeof|alignof)\s*\([^()]*\)").replace_all(m.get(2).or(m.get(3)).unwrap().as_str(), "1").to_string();
++            let ok = !init.trim().is_empty()
++                && !regex!(r#"["\[]|->|[A-Za-z_)]\s*\."#).is_match(&init)
++                && regex!(r"[A-Za-z_]\w*(?:\s*::\s*[A-Za-z_]\w*)*").find_iter(&init).all(|w| {
++                    // (a number's letters: `0x1F`, `7u`, `2.f`)
++                    let number = init[..w.start()].ends_with(|ch: char| ch.is_ascii_digit() || ch == '.');
++                    let name = w.as_str();
++                    number || matches!(name, "true" | "false" | "static_cast" | "signed" | "unsigned") || is_type(name) || known.contains(name.rsplit("::").next().unwrap().trim())
++                });
++            if ok {
++                known.insert(m[1].to_string());
++            } else {
++                // (also when a constexpr elsewhere has its name)
++                known.remove(&m[1]);
++                constant = false;
++            }
++        }
++        let qualified = regex!(r"\bconst(?:expr)?\b");
++        let add = constant && is_type(&c[4]) && !qualified.is_match(&c[1]) && !qualified.is_match(&c[3]);
++        format!("{}{}{}{}{}{}", &c[1], &c[2], if add { " const" } else { "" }, &c[3], &c[4], &c[5])
++    })
++}
++
+ /// Codegen's `constant` (`__msl_constant`): `static` at program scope, where MSL's
+ /// variables are constants (and so internal, as Xcode's are), else `const`.
+ fn program_scope_constants(src: &str) -> String {
+@@ -376,10 +442,11 @@ fn threadgroup_locals(src: &str, ast_mode: bool) -> String {
+ /// arrives as `300 + 22`).
+ fn function_constants(src: &str, r: &mut Rewritten) -> Result<String, String> {
+     // (storage words may come first: MLX's STEEL_CONST is `static constant constexpr const`)
+-    let fc = regex!(r#"(?m)^[ \t]*(?:(?:static|constexpr|const)\s+)*(?:(?:__attribute__\(\(address_space\(2\)\)\)|__msl_constant)\s*)?([A-Za-z_][\w:<>, ]*?)\s+(\w+)\s*__MSL_ATTR\("msl:function_constant\(((?:[^"\\]|\\.)*)\)"\)\s*;"#);
++// (after another declaration on its line too)
++    let fc = regex!(r#"(?m)(^|[;}\s])[ \t]*(?:(?:static|constexpr|const)\s+)*(?:(?:__attribute__\(\(address_space\(2\)\)\)|__msl_constant)\s*)?([A-Za-z_][\w:<>, ]*?)\s+(\w+)\s*__MSL_ATTR\("msl:function_constant\(((?:[^"\\]|\\.)*)\)"\)\s*;"#);
+     let index = |e: &str| integer_expr(e).and_then(|i| u32::try_from(i).ok()).ok_or_else(|| format!("function_constant({e}): an index we can't evaluate"));
+     for c in fc.captures_iter(src) {
+-        r.constants.push(FunctionConstant { index: index(&c[3])?, name: c[2].to_string() });
++        r.constants.push(FunctionConstant { index: index(&c[4])?, name: c[3].to_string() });
+     }
+     // (its type without storage words and const, as the plain `constant T x` gives it: MLX's STEEL_CONST
+     // is `static constant constexpr const`, and a const static's dynamic init is an invariant.start
+@@ -387,12 +454,19 @@ fn function_constants(src: &str, r: &mut Rewritten) -> Result<String, String> {
+     let ty = |t: &str| regex!(r"\b(?:static|constexpr|constant|__msl_constant|const)\b\s*").replace_all(t, "").trim().to_string();
+     let s = replace_all(src, fc, |c| {
+         format!(
+-            "extern \"C\" {AS2} {t} __msl_fcinit_{i}_{n}; static {AS2} {t} {n} = __msl_fcinit_{i}_{n};",
+-            t = ty(&c[1]),
+-            i = index(&c[3]).unwrap_or_default(),
+-            n = &c[2]
++            "{}extern \"C\" {AS2} {t} __msl_fcinit_{i}_{n}; static {AS2} {t} {n} = __msl_fcinit_{i}_{n};",
++            &c[1],
++            t = ty(&c[2]),
++            i = index(&c[4]).unwrap_or_default(),
++            n = &c[3]
+         )
+     });
++    // one left as it is would be an uninitialised variable
++    for c in regex!(r#"([A-Za-z_]\w*)\s*__MSL_ATTR\("msl:function_constant\(((?:[^"\\]|\\.)*)\)"\)\s*;"#).captures_iter(&s) {
++        if integer_expr(&c[2]).is_some() {
++            return Err(format!("function constant {}: a declaration we can't read", &c[1]));
++        }
++    }
+     let defined = regex!(r"\bis_function_constant_defined\s*\(\s*(\w+)\s*\)");
+     for c in defined.captures_iter(&s) {
+         r.checked.insert(c[1].to_string());
+@@ -1060,6 +1134,29 @@ mod tests {
+         assert!(out.contains("static  bool b = true;"));
+     }
+ 
++    #[test]
++    fn simd_vector_names_are_msls() {
++        let out = simd_vector_names("vector_float4 p = vector_float4(a, simd_half2(b)); simd_bfloat3 c; matrix_float4x4 m; my_vector_float4 d; simd_packed_float2 e; vector_bfloat2 f; f(\"vector_float2\");");
++        assert_eq!(out, "float4 p = float4(a, half2(b)); bfloat3 c; matrix_float4x4 m; my_vector_float4 d; simd_packed_float2 e; vector_bfloat2 f; f(\"vector_float2\");");
++        // and so take MSL's constructor and cast
++        let r = rewrite("void f(float2 a) { g((vector_float2)h); } vector_float2 v = vector_float2(1.0, 2.0);", false, false, (2, 4)).unwrap();
++        assert!(r.code.contains("metal::__vec<float2>(h)") && r.code.contains("float2 v = metal::__vec<float2>(1.0f, 2.0f);"), "{}", r.code);
++    }
++
++    #[test]
++    fn integral_constants_are_constant_expressions() {
++        // (a dynamic one, in address space 2 or initialised by a function constant or a call, is not made const)
++        let src = "enum Mode { off, on = 2 }; typedef uint count_t; constexpr int C = 4;\n__msl_constant int N = 7;\n__msl_constant float w[N] = {1};\n__msl_constant uint M = (N + 0x1Fu) * C / int(2.f), K{1};\nstatic __msl_constant count_t S = sizeof(float4) << on;\n__msl_constant Mode m = Mode::on;\n__msl_constant float f = 2;\nstatic __attribute__((address_space(2))) int fc = __msl_fcinit_0_fc;\n__msl_constant int D = fc + 1;\n__msl_constant int E = g(2);\n__msl_constant int F = N, G = D;\n__msl_constant constexpr int H = 1;\n__attribute__((address_space(2))) int A = N;";
++        let out = integral_constants(src);
++        for made in ["__msl_constant const int N = 7;", "__msl_constant const uint M = ", "static __msl_constant const count_t S = ", "__msl_constant const Mode m = ", "__attribute__((address_space(2))) const int A = N;"] {
++            assert!(out.contains(made), "{made}: {out}");
++        }
++        for left in ["__msl_constant float w[N]", "__msl_constant float f = 2;", "address_space(2))) int fc = ", "__msl_constant int D = ", "__msl_constant int E = ", "__msl_constant int F = N, G", "__msl_constant constexpr int H"] {
++            assert!(out.contains(left), "{left}: {out}");
++        }
++        assert!(program_scope_constants(&out).contains("static const int N = 7;"));
++    }
++
+     #[test]
+     fn vectors_built_in_functions_put_each_argument() {
+         let src = "void f(float a, float2 p) { float4 v = metal::__vec<float4>(g(a), p, 1); }\nfloat4 c = metal::__vec<float4>(1, 2, 3, 4);";
+@@ -1091,6 +1188,12 @@ mod tests {
+         assert_eq!(r.constants[0].index, 322);
+         assert!(out.contains("__msl_fcinit_322_nsg"), "{out}");
+         assert!(function_constants("constant int n __MSL_ATTR(\"msl:function_constant(kIndex)\");\n", &mut Rewritten::default()).is_err());
++        // several on a line, each one
++        let mut r = Rewritten::default();
++        let out = function_constants("struct S { int z; }; constant bool a __MSL_ATTR(\"msl:function_constant(3)\"); constant int b __MSL_ATTR(\"msl:function_constant(4)\");\n", &mut r).unwrap();
++        assert!(r.constants.len() == 2 && out.contains("; };extern") && out.contains("a = __msl_fcinit_3_a; extern") && out.contains("b = __msl_fcinit_4_b;"), "{out}");
++        // and none is left uninitialised without a word
++        assert!(function_constants("constant S<(1, 2)> a __MSL_ATTR(\"msl:function_constant(3)\");\n", &mut Rewritten::default()).is_err());
+     }
+ 
+     #[test]
+@@ -1128,6 +1231,17 @@ mod tests {
+         assert_eq!(array_parameters(src), "T f(uint2 e, __attribute__((address_space(2))) const int64_t *strides __MSL_ATTR_VALUE(\"msl:array_count\", (2)), __msl_constant const int *s __MSL_ATTR_VALUE(\"msl:array_count\", (3))) {");
+     }
+ 
++    #[test]
++    fn an_arrays_attributes_come_before_its_bounds() {
++        // probe arr: `constant float a [[buffer(1)]][200]` is a buffer of 800 bytes, its argument a pointer
++        let src = "struct S { float a [[user(x)]][2][3]; }; fragment half4 f(__msl_constant float a [[buffer(1)]][200], __msl_constant float b [[buffer(2)]][N]) {}";
++        let r = rewrite(src, true, false, (2, 4)).unwrap();
++        assert!(r.code.contains("float a[2][3] __attribute__((annotate(\"msl:user(x)\")));"), "{}", r.code);
++        assert!(r.code.contains("float *a __attribute__((annotate(\"msl:array_count\", (200)))) __attribute__((annotate(\"msl:buffer(1)\"))), const float *b __attribute__((annotate(\"msl:array_count\", (N)))) __attribute__((annotate(\"msl:buffer(2)\")))"), "{}", r.code);
++        // an index after an attribute that is no declaration's array stays
++        assert_eq!(array_attributes("a __MSL_ATTR(\"msl:buffer(1)\"), b[2]"), "a __MSL_ATTR(\"msl:buffer(1)\"), b[2]");
++    }
++
+     #[test]
+     fn flat_duplicate_partial_specializations_go() {
+         let src = "template <typename T>\nstruct P<T*> {\n  using type = T;\n};\ntemplate <typename T>\nstruct P<T*> {\n  using type = T;\n};\n";
+@@ -1450,11 +1564,17 @@ fn flat_duplicates(src: &str) -> String {
+     out
+ }
+ 
++/// An array's attributes come before its bounds in MSL (`constant float curve [[buffer(1)]][200]`,
++/// `float a [[user(x)]][2]`), after them in clang's C++ with the annotations we make of them.
++fn array_attributes(src: &str) -> String {
++    replace_all(src, regex!(r#"((?:\s*__MSL_ATTR\("(?:[^"\\]|\\.)*"\))+)\s*((?:\[[^\[\]]*\]\s*)+)"#), |c| format!("{} {}", c[2].trim_end(), c[1].trim_start()))
++}
++
+ /// A parameter declared as an array in an address space (MLX's `constant const int64_t strides[3]`)
+ /// is that space's pointer, as a C array parameter is its element's pointer; clang won't take the
+ /// space on the array itself, so it is written as the pointer.
+ fn array_parameters(src: &str) -> String {
+-    let re = regex!(r"([(,]\s*)((?:const\s+)?(?:__attribute__\(\(address_space\(\d\)\)\)|__msl_constant|__msl_threadgroup)\s+(?:const\s+)?[A-Za-z_][\w:]*(?:<[^<>()]*>)?)\s+([A-Za-z_]\w*)\s*\[([^\[\]]*)\](\s*[,)])");
++    let re = regex!(r#"([(,]\s*)((?:const\s+)?(?:__attribute__\(\(address_space\(\d\)\)\)|__msl_constant|__msl_threadgroup)\s+(?:const\s+)?[A-Za-z_][\w:]*(?:<[^<>()]*>)?)\s+([A-Za-z_]\w*)\s*\[([^\[\]]*)\]((?:\s*__MSL_ATTR\("(?:[^"\\]|\\.)*"\))*\s*[,)])"#);
+     // (again until none is left: a match takes the comma the next parameter starts after)
+     let mut s = src.to_string();
+     loop {
+diff --git a/tools/apple_tools/crates/metal/src/target.rs b/tools/apple_tools/crates/metal/src/target.rs
+index 29b8e104..6d43b470 100644
+--- a/tools/apple_tools/crates/metal/src/target.rs
++++ b/tools/apple_tools/crates/metal/src/target.rs
+@@ -96,15 +96,18 @@ impl Target {
+         let air = self.air();
+         let family = if self.os == "macosx" { 0x8001 } else { 1 };
+         let filever = match air.1 {
++            0 => 2,
+             1 => 3,
++            2 => 4,
+             3 => 5,
++            4 => 6,
+             5 | 6 => 7,
+             7 => 8,
+             8 | 9 => 9,
+             _ => 7,
+         };
+-        if air < (2, 5) {
+-            // no platform or deployment target before file version 7
++        if air < (2, 4) {
++            // no platform or deployment target before file version 6
+             return [family, 2, filever, 0, 0, 0];
+         }
+         let mut plat = match self.os.as_str() {
+@@ -113,8 +116,14 @@ impl Target {
+             "tvos" => 3,
+             _ => 11,
+         };
+-        if self.simulator && self.os == "ios" {
+-            plat = 7;
++        if self.simulator {
++            // the simulators' platforms: ios 7, tvos 8, xros 12
++            plat = match plat {
++                2 => 7,
++                3 => 8,
++                11 => 12,
++                p => p,
++            };
+         }
+         [family, 2, filever, (0x80 | plat) << 8, self.version.0 as u16, self.version.1 as u16]
+     }
+@@ -135,6 +144,13 @@ mod tests {
+         assert_eq!(Target::parse("air64-apple-macos14.0").unwrap(), Target::parse("air64-apple-macosx14.0").unwrap());
+         assert_eq!(Target::parse("air64-apple-ios17.0-simulator").unwrap().header(), [1, 2, 7, 0x8700, 17, 0]);
+         assert_eq!(Target::parse("air64-apple-xros2.0").unwrap().header(), [1, 2, 8, 0x8b00, 2, 0]);
++        // Xcode 27.1's, file version by file version: the platform and deployment target from 6 (AIR 2.4) on
++        assert_eq!(Target::parse("air64-apple-ios11.0").unwrap().header(), [1, 2, 2, 0, 0, 0]);
++        assert_eq!(Target::parse("air64-apple-ios13.0").unwrap().header(), [1, 2, 4, 0, 0, 0]);
++        assert_eq!(Target::parse("air64-apple-ios15.0").unwrap().header(), [1, 2, 6, 0x8200, 15, 0]);
++        assert_eq!(Target::parse("air64-apple-macosx12.3").unwrap().header(), [0x8001, 2, 6, 0x8100, 12, 3]);
++        assert_eq!(Target::parse("air64-apple-tvos15.0-simulator").unwrap().header(), [1, 2, 6, 0x8800, 15, 0]);
++        assert_eq!(Target::parse("air64-apple-xros1.0-simulator").unwrap().header(), [1, 2, 7, 0x8c00, 1, 0]);
+         assert_eq!(Target::from_triple("air64_v29-apple-ios27.2.0").unwrap(), t);
+     }
+ }

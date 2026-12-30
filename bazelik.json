@@ -1,0 +1,10 @@
+{
+  "distro": "bazelik",
+  "wsl_user": "builder",
+  "root": "/opt/bazelik",
+  "bazel_version": "9.2.0",
+  "applecross_commit": "9e9aaefc1f1eb98810d74664bc7a4e74fef116fb",
+  "patched_tools": ["//crates/actool", "//crates/metal", "//crates/metal:metallib"],
+  "swift_version": "6.4.4",
+  "swift_key_fingerprint": "52BB7E3DE28A71BE22EC05FFEF80A866B47A981F"
+}

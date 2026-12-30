@@ -1,0 +1,1527 @@
+diff --git a/docs/clean-room/actool.md b/docs/clean-room/actool.md
+index 43a11552..72b27450 100644
+--- a/docs/clean-room/actool.md
++++ b/docs/clean-room/actool.md
+@@ -246,7 +246,9 @@ renderer (docs/clean-room/icon-renderer.md): Xcode's composite modelled draw
+ by draw from the layers' polygons and made 8-bit by Xcode's own chain after
+ the GPU (Display P3 and sRGB 16-bit conversions and the ordered dither, from
+ measured tables); within one 8-bit level of Xcode's on 99% of Visor's pixels,
+-byte-exact on most; the rest (PNG layers, opacity, blur, blend modes, SVG masks and filters) and every
++byte-exact on most, and on average at most a quarter of a level off in the 30
++images of an app's ten documents, their translucent and PNG layers without glass
++included; the rest (glass or shadowed layers that are translucent or PNGs, blur, blend modes, SVG masks and filters) and every
+ macOS size are rendered flat (the fill, then each group's layers back to
+ front with a blurred, downward-offset shadow; no glass, specular or
+ translucency), stored as Xcode stores its. An app built that way shows the
+@@ -366,6 +368,17 @@ none, as it gets no icon name). Six probes and rules_apple's test catalog.
+ Alternates beside a primary of several sizes, alternates of several sizes,
+ and other platforms are refused.
+ 
++An alternate may be an Icon Composer document, beside a primary of either
++kind, and so may an alternate icon set beside a primary document: each
++document's layers and flattened images are compiled as the primary's are, its
++names sharing the catalog's identifiers with every other's, and it gets no
++bundle icons (Xcode 27.1: three probes, and an iOS app's catalogs with ten
++documents, nine of them alternates). A document that neither `--app-icon` nor
++`--alternate-app-icon` names compiles to nothing (one probe).
++An icon named as an image set is has no facet of its own: the image set's is
++written (six probes). `--include-all-app-icons` makes every other icon set with images and document
++an alternate (one probe).
++
+ A single 1024 px iOS icon may have dark and tinted images (`appearances`
+ luminosity dark or tinted): per idiom, each is a rendition of the 1024 px
+ image keyed by its appearance (dark 1, tinted 10, named
+@@ -382,8 +395,7 @@ appearance blocks' order).
+ An icon set entry's `expected-size` and `folder`, an icon generator's,
+ are ignored (one probe, Valdi's).
+ 
+-Building for iOS without `--include-all-app-icons` (refused, as is
+-`--alternate-app-icon`), Xcode ignores the app icon sets `--app-icon`
++Building for iOS without `--include-all-app-icons`, Xcode ignores the app icon sets `--app-icon`
+ doesn't name, and all of them without `--app-icon`: the outputs are as if
+ those sets weren't there (three probes, rules_apple's catalog with an
+ alternate icon). So it does for macOS, whatever sizes the sets hold, and in
+@@ -923,7 +935,7 @@ converted, then premultiplied. Refused:
+ - a profile beside an `sRGB` chunk, which wins over it (as the format has it, a
+   PNG holds one or the other);
+ - a profile beside a `cHRM` that isn't a display's (below);
+-- greyscale PNGs with other profiles than those with sRGB's tone curve;
++- greyscale PNGs whose profile has lookup tables;
+ - indexed PNGs with colours outside sRGB, by a profile or by a gamma and
+   `cHRM`: Xcode adds no 16-bit rendition to an opaque one, but one to one with
+   transparency (a probe each).
+@@ -939,8 +951,13 @@ and blue by a twentieth of its area on every side.
+ 
+ A greyscale PNG keeps its pixels with any grey profile (`GRAY`, `XYZ`) that has
+ sRGB's parametric curve, ours too (`png-grey-profiles`,
+-`png-gamma-beside-profile`). Curves of gamma 1, 1.8 and 2.2 convert them, by a
+-rule not measured.
++`png-gamma-beside-profile`), as Apple's Generic Gray Gamma 2.2 has in a table
++of 1,024. Other curves convert them as a colour image's channels are converted:
++through 12-bit linear values to sRGB's curve, then premultiplied. That is Xcode
++27.1's grey for `curv` gammas of 1, 1.5, 1.8 and 2.2, Generic Gray and a table of
++2.2 (every grey at three opacities), whatever the profile's white point. Another
++table is interpolated, with a warning: of one of 1.75, four greys of 256 were
++one off.
+ 
+ What compiled byte-identical against Xcode 27.0:
+ - Generic RGB and ITU-709: 50 image sets (gradients, noise, few colours
+@@ -991,10 +1008,13 @@ premultiplied. (139 image sets of ours, of one colour or of random ones.) A Disp
+ the same tables and matrix as an icon's. An image of 8-bit samples written twice
+ comes out as the 8-bit image.
+ 
++A Display P3 one with colours outside sRGB has a 16-bit rendition too, of its
++colours in extended sRGB, premultiplied, as halves. It is computed in floating
++point here, with a warning: of an app's six, 458,752 pixels, both renditions are
++Xcode 27.1's to the bit.
++
+ Refused: a grey one, or one whose pixels are all grey, to which Xcode adds a
+-16-bit rendition (`GA16`); a Display P3 one with colours outside sRGB, whose
+-16-bit rendition is computed in floating point with a power function of its
+-own; other profiles and gammas; a transparent colour (`tRNS`); and an icon
++16-bit rendition (`GA16`); other profiles and gammas; a transparent colour (`tRNS`); and an icon
+ set's, resampled at 16 bits, unless it is an 8-bit colour image's.
+ 
+ ### CgBI PNGs in image sets
+@@ -1459,7 +1479,9 @@ again. The rules below come from Xcode 27.2's outputs for about 180,000 JPEGs of
+ our own: some 50,000 made to settle one question each, and random ones with
+ Exif in both byte orders and any layout, XMP, Photoshop resources, thumbnails,
+ GPS, colour profiles and damaged segments. `src/jpeg.rs` follows them, and
+-refuses what they don't settle.
++refuses what they don't settle. With `--config=relax_actool_vector` such a JPEG is
++stored with a warning, its Exif, XMP and Photoshop metadata left out but for the
++orientation: its picture and colour profile are the file's.
+ 
+ In random sets drawn after the code was final, and compared once, none of 20,000
+ differed without an error: 9,014 are Xcode's bytes, and 10,986 refused. Of the
+diff --git a/docs/clean-room/icon-renderer.md b/docs/clean-room/icon-renderer.md
+index d5420797..52aadbb6 100644
+--- a/docs/clean-room/icon-renderer.md
++++ b/docs/clean-room/icon-renderer.md
+@@ -2001,9 +2001,15 @@ unless they say otherwise.
+   a pixel early, which put the dither out of step (130,683 wrong pixels in one icon).
+ - **At the canvas's edge**: shapes may run over it. A side on it, over it or a pixel
+   inside it isn't lit. What lies beyond casts no shadow. Dark's hairline, and Any's over
+-  a dark fill, show only where the layers leave the edge bare. Of ten shapes on or over
++  a dark fill, show only where the layers leave the edge bare; a PNG layer leaves it so
++  (three probes). A gradient is dark if both its colours are, whatever their average (ten
++  probes about the threshold: 0.18 to 0.22 has no hairline, 0.19 to 0.19 has). Of ten shapes on or over
+   the edge all but the grazing ones have 57 to 1,034 (a corner over it had 5,940).
+ 
++**Layers without glass, in a group without a shadow, are images**: a translucent one is
++drawn alone and taken through its opacity, a PNG at its own size is its pixels. (Seven images
++of an app's documents: 353 to 45,351 pixels off, by a level but at a glyph's edge.)
++
+ **Not Xcode's yet**, and said so in a warning: a curve that runs nearly along the edge
+ within three pixels of it (a disc touching it: 2,304; one of radius 560 across it:
+ 11,523), a rectangle one pixel inside two sides (44,312), and a side more than one pixel
+diff --git a/tools/apple_tools/crates/actool/src/car.rs b/tools/apple_tools/crates/actool/src/car.rs
+index 48fb6f91..af67662a 100644
+--- a/tools/apple_tools/crates/actool/src/car.rs
++++ b/tools/apple_tools/crates/actool/src/car.rs
+@@ -223,9 +223,9 @@ impl Catalog {
+ 
+     pub fn to_bytes(&self) -> Result<Vec<u8>, String> {
+         // Two names whose identifiers are alike: the catalog's named sets
+-        // get Xcode's replacements up front (main.rs assign_identifiers);
+-        // names outside that pass (an Icon Composer document's layers) are
+-        // refused rather than written with both alike.
++        // get Xcode's replacements up front, an Icon Composer document's
++        // layers among them (main.rs assign_identifiers); names outside that
++        // pass are refused rather than written with both alike.
+         let mut seen: Vec<(u16, &str)> = Vec::new();
+         for f in &self.facets {
+             if let Some(id) = f.attrs.iter().find(|a| a.0 == ATTR_IDENTIFIER).map(|a| a.1) {
+@@ -266,6 +266,11 @@ impl Catalog {
+         let colour = |f: &Facet| f.attrs.contains(&(ATTR_PART, PART_COLOR));
+         let other: std::collections::HashSet<&str> = facets.iter().filter(|f| !colour(f)).map(|f| f.name.as_str()).collect();
+         facets.retain(|f| !colour(f) || !other.contains(f.name.as_str()));
++        // And of an app icon, a document or an icon set, and an image set
++        // (Xcode 27.1, six probes and an app's own): the image is found by
++        // the name, the icon by its keys.
++        let images: std::collections::HashSet<&str> = facets.iter().filter(|f| f.attrs.contains(&(ATTR_PART, PART_IMAGE))).map(|f| f.name.as_str()).collect();
++        facets.retain(|f| !f.attrs.contains(&(ATTR_PART, PART_ICON_IMAGE)) || !images.contains(f.name.as_str()));
+         if let Some(two) = facets.windows(2).find(|w| w[0].name == w[1].name) {
+             return Err(format!("assets of different kinds named alike (\"{}\") are not supported by this actool", two[0].name));
+         }
+@@ -1248,6 +1253,19 @@ mod tests {
+         }
+     }
+ 
++    /// An image set's facet is written, not that of an app icon named alike.
++    #[test]
++    fn icon_and_image_named_alike() {
++        let of = |parts: &[u16]| {
++            let facets = parts.iter().map(|part| Facet { name: "Alike".into(), attrs: vec![(ATTR_PART, *part), (ATTR_IDENTIFIER, 7)] }).collect();
++            Catalog { key_format: vec![ATTR_PART, ATTR_IDENTIFIER], facets, appearances: Vec::new(), schema_version: 2, key_semantics: 2, renditions: Vec::new(), xcode: "Xcode 27.2 (27B52)".into(), deployment_target: "26.0".into(), platform: "ios".into() }.to_bytes()
++        };
++        let image = of(&[PART_IMAGE]).unwrap();
++        assert!(of(&[PART_ICON_IMAGE]).unwrap() != image);
++        assert!(of(&[PART_ICON_IMAGE, PART_IMAGE]).unwrap() == image && of(&[PART_IMAGE, PART_ICON_IMAGE]).unwrap() == image);
++        assert!(of(&[PART_IMAGE, PART_IMAGE]).is_err());
++    }
++
+     /// What Xcode 27.3's catalogs record, on every platform.
+     #[test]
+     fn xcode_27_3_versions() {
+diff --git a/tools/apple_tools/crates/actool/src/colour.rs b/tools/apple_tools/crates/actool/src/colour.rs
+index 3af11e57..31982d00 100644
+--- a/tools/apple_tools/crates/actool/src/colour.rs
++++ b/tools/apple_tools/crates/actool/src/colour.rs
+@@ -389,6 +389,52 @@ pub fn is_srgb_grey(profile: &[u8]) -> bool {
+     profile.get(16..24) == Some(b"GRAYXYZ ") && tag(b"A2B0").is_none() && tag(b"kTRC").is_some_and(|t| Curve::parse(t) == Ok(Curve::Parametric(SRGB_PARAMETERS)))
+ }
+ 
++/// How a grey profile's values convert to the grey Xcode stores, sRGB's
++/// curve: through 12-bit linear values, as each channel of a colour image
++/// (gammas of 1, 1.5, 1.8 and 2.2 in a `curv` entry, a table of 2.2's and
++/// Apple's Generic Gray, every value at three opacities), whatever its white
++/// point. And whether that is established: another table's values may be one
++/// off (4 of one's 256 were).
++pub fn grey_conversion(profile: &[u8]) -> Result<([u8; 256], bool), String> {
++    let unsupported = |what: &str| Err(format!("this grey PNG's ICC profile {what}, which is not supported by this actool"));
++    if profile.get(16..24) != Some(b"GRAYXYZ ") {
++        return unsupported("isn't a grey profile with an XYZ connection space");
++    }
++    let Some(tags) = tags(profile) else {
++        return unsupported("is malformed");
++    };
++    let tag = |sig: &[u8; 4]| tags.iter().find(|t| &t.0 == sig).map(|t| t.1);
++    if [b"A2B0", b"A2B1", b"A2B2"].iter().any(|sig| tag(sig).is_some()) {
++        return unsupported("has lookup tables");
++    }
++    let Some(trc) = tag(b"kTRC") else {
++        return unsupported("has no curve");
++    };
++    let entries: Vec<u16> = trc.get(12..).unwrap_or_default().chunks_exact(2).map(|b| u16::from_be_bytes([b[0], b[1]])).collect();
++    let count = trc.get(8..12).map_or(0, |b| u32::from_be_bytes(b.try_into().unwrap()) as usize);
++    let table = (trc.get(..4) == Some(b"curv") && count >= 2).then(|| entries.get(..count).ok_or("this PNG's ICC profile has a truncated curve")).transpose()?;
++    let (linear, established) = match table {
++        None => (Curve::parse(trc)?.table(), true),
++        Some(t) if srgb_like(t) => (Curve::Parametric(SRGB_PARAMETERS).table(), true),
++        Some(t) => {
++            let at = |x: f64| {
++                let p = x * (t.len() - 1) as f64;
++                let i = (p as usize).min(t.len() - 2);
++                (t[i] as f64 + (t[i + 1] as f64 - t[i] as f64) * (p - i as f64)) / 65535.0
++            };
++            // One of gamma 2.2 is taken for it.
++            let furthest = (0..=4096).map(|j| j as f64 / 4096.0).map(|x| (at(x) - x.powf(2.2)).abs() * 65535.0).fold(0.0, f64::max);
++            if furthest <= SRGB_NEAR {
++                (Curve::Widened(2.2).table(), true)
++            } else {
++                (std::array::from_fn(|v| (at(v as f64 / 255.0) * 4096.0 + 0.5).floor() as i64), false)
++            }
++        }
++    };
++    let encoded = encode_table();
++    Ok((linear.map(|l| encoded[l.clamp(0, 4096) as usize]), established))
++}
++
+ /// Whether an RGB profile is Display P3's: its colorants, and sRGB's curve
+ /// for every channel.
+ pub fn is_display_p3(profile: &[u8]) -> bool {
+@@ -437,6 +483,37 @@ impl Conversion {
+ mod tests {
+     use super::*;
+ 
++    /// A grey profile of a `kTRC` tag alone.
++    fn grey_profile(curve: &[u16]) -> Vec<u8> {
++        let mut p = vec![0; 128];
++        p[16..24].copy_from_slice(b"GRAYXYZ ");
++        let tag: Vec<u8> = [b"curv".to_vec(), vec![0; 4], (curve.len() as u32).to_be_bytes().to_vec()].concat().into_iter().chain(curve.iter().flat_map(|v| v.to_be_bytes())).collect();
++        p.extend([1u32.to_be_bytes().to_vec(), b"kTRC".to_vec(), 144u32.to_be_bytes().to_vec(), (tag.len() as u32).to_be_bytes().to_vec(), tag].concat());
++        p
++    }
++
++    /// Greys as Xcode 27.1 stored them.
++    #[test]
++    fn grey_profiles_convert_as_xcode() {
++        let table = |f: &dyn Fn(f64) -> f64, n: usize| -> Vec<u16> { (0..n).map(|i| (f(i as f64 / (n - 1) as f64) * 65535.0).round() as u16).collect() };
++        let at = |curve: &[u16]| {
++            let (t, established) = grey_conversion(&grey_profile(curve)).unwrap();
++            ([1, 19, 64, 128, 200, 254].map(|v| t[v]), established)
++        };
++        assert_eq!(at(&[]), ([13, 77, 137, 188, 229, 255], true));
++        assert_eq!(at(&[384]), ([1, 39, 99, 161, 217, 254], true));
++        assert_eq!(at(&[461]), ([1, 24, 81, 146, 210, 254], true));
++        assert_eq!(at(&[563]), ([0, 11, 62, 129, 201, 254], true));
++        assert_eq!(at(&table(&|x| x.powf(2.2), 256)), ([0, 11, 62, 129, 201, 254], true));
++        // (But for 19, which Xcode has 26 for.)
++        assert_eq!(at(&table(&|x| x.powf(1.75), 256)), ([0, 27, 84, 149, 211, 254], false));
++        // sRGB's curve in a table, as Apple's Generic Gray Gamma 2.2 has it, changes nothing.
++        let srgb = table(&|x| if x > 0.04045 { ((x + 0.055) / 1.055).powf(2.4) } else { x / 12.92 }, 1024);
++        assert!(is_srgb_grey(&grey_profile(&srgb)));
++        assert!(!is_srgb_grey(&grey_profile(&[563])));
++        assert!(grey_conversion(&grey_profile(&srgb)[..150]).is_err());
++    }
++
+     fn fnv1a(bytes: impl IntoIterator<Item = u8>) -> u64 {
+         bytes.into_iter().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x0100_0000_01b3))
+     }
+diff --git a/tools/apple_tools/crates/actool/src/glass.rs b/tools/apple_tools/crates/actool/src/glass.rs
+index fe3c9f80..6cbb59cd 100644
+--- a/tools/apple_tools/crates/actool/src/glass.rs
++++ b/tools/apple_tools/crates/actool/src/glass.rs
+@@ -610,6 +610,9 @@ pub struct Glass<'a> {
+     pub layer: HalfImage<'a>,
+     /// The layer rect's origin on the target.
+     pub layer_origin: (usize, usize),
++    /// How much of each of the layer's texels hides the icon's hairline, where that isn't its alpha: a PNG
++    /// layer hides none of it.
++    pub covers: Option<&'a [f64]>,
+     /// The distance field of the topmost layer at each texel, S + 2 texels: R = 0.5 + d/409.6 (d in 1024-unit canvas space), G, B the normal.
+     pub field: Field<'a>,
+     /// The shadow mask, R8, S x S (unread at opacity 0).
+@@ -779,7 +782,7 @@ impl Glass<'_> {
+     fn bare(&self, x: usize, y: usize) -> f64 {
+         let (lx, ly) = self.layer_origin;
+         let on = x >= lx && x < lx + self.layer.width && y >= ly && y < ly + self.layer.height;
+-        let own = if on { 1.0 - self.layer.px(x - lx, y - ly)[3] } else { 1.0 };
++        let own = if on { 1.0 - self.covers.map_or_else(|| self.layer.px(x - lx, y - ly)[3], |c| c[(y - ly) * self.layer.width + x - lx]) } else { 1.0 };
+         own * self.below.as_ref().map_or(1.0, |g| g.bare(x, y))
+     }
+ 
+@@ -1175,6 +1178,7 @@ mod tests {
+                 tex: 1024,
+                 layer: HalfImage { width: 600, height: 600, data: &layer },
+                 layer_origin: (212, 212),
++                covers: None,
+                 field: Field::Half(HalfImage { width: 1026, height: 1026, data: &field }),
+                 shadow: &shadow,
+                 stops: stop(["0.20000", "0.40000", "0.60000"]),
+@@ -1213,6 +1217,7 @@ mod tests {
+             tex: 1024,
+             layer: HalfImage { width: 616, height: 624, data: &layer },
+             layer_origin: (204, 204),
++            covers: None,
+             field: Field::Half(HalfImage { width: 1026, height: 1026, data: &field }),
+             shadow: &shadow,
+             stops: stop(["0.07059", "0.08235", "0.10588"]),
+@@ -1265,6 +1270,7 @@ mod tests {
+                 tex,
+                 layer: HalfImage { width: lsz, height: lsz, data: &layer },
+                 layer_origin: (lo, lo),
++                covers: None,
+                 field: if rgb10 { Field::Rgb10 { width: canvas + 2, data: &field } } else { Field::Half(HalfImage { width: canvas + 2, height: canvas + 2, data: &field }) },
+                 shadow: &shadow,
+                 stops: stop(["0.20000", "0.40000", "0.60000"]),
+diff --git a/tools/apple_tools/crates/actool/src/icon.rs b/tools/apple_tools/crates/actool/src/icon.rs
+index 7a1ddb91..855483f9 100644
+--- a/tools/apple_tools/crates/actool/src/icon.rs
++++ b/tools/apple_tools/crates/actool/src/icon.rs
+@@ -304,6 +304,21 @@ impl Fill {
+     }
+ }
+ 
++impl Fill {
++    /// Whether a background is dark to the icon's hairline over it: each of its colours is, not their average (ten gradients
++    /// about the threshold: 0.215 to 0.17 isn't, 0.19 to 0.19 is).
++    fn is_dark(&self) -> Result<bool, String> {
++        let calls: Vec<Option<bool>> = self.stops().iter().map(|c| at_least(c, c.lightness(), LIGHT_BACKGROUND)).collect();
++        if calls.contains(&Some(true)) {
++            return Ok(false);
++        }
++        if calls.contains(&None) {
++            return fail("a background too close to Xcode's threshold of light to tell, which this actool doesn't");
++        }
++        Ok(true)
++    }
++}
++
+ fn system_light() -> Vec<Color> {
+     vec![Color::gray(1.0, 1.0, 2), Color::gray(0.925, 1.0, 2)]
+ }
+@@ -636,6 +651,8 @@ struct GlassGroup {
+     width: usize,
+     height: usize,
+     raster: Vec<u8>,
++    /// The alpha of its SVG layers alone, where it has PNG ones: those don't hide the icon's hairline.
++    covers: Option<Vec<f64>>,
+     field: Vec<u8>,
+     shadow: Vec<u8>,
+     colour_shadow: Option<Vec<[f64; 4]>>,
+@@ -1441,6 +1458,12 @@ impl Document {
+         Ok(self.dark_automatic && self.fill.is_light_background()?)
+     }
+ 
++    /// The names that share the catalog's identifiers: its layers' facets' and
++    /// its own.
++    pub fn names(&self) -> Result<Vec<String>, String> {
++        Ok(self.layered()?.facets.into_iter().map(|f| f.name).chain([self.name.clone()]).collect())
++    }
++
+     /// The facets and renditions of the document's layers, as Xcode writes
+     /// them for every platform: its images, colours and gradients, and per
+     /// appearance its stack and groups.
+@@ -1684,6 +1707,13 @@ fn draw_image(image: &Image, r: (i32, i32, u32, u32)) -> Result<tiny_skia::Pixma
+     Ok(layer)
+ }
+ 
++/// Whether the glass composite takes a layer as an image, whatever its opacity
++/// and be it a PNG: one without glass in a group without a shadow; a PNG
++/// neither filled, scaled nor made grey.
++fn image_like(image: &Image, group: &GroupLook, layer: &LayerLook, appearance: Appearance) -> bool {
++    !layer.glass && group.shadow_kind == 0 && (image.svg || layer.fill.is_none() && group.position.scale * layer.position.scale == 1.0 && appearance != Appearance::Tinted)
++}
++
+ /// The alpha channel blurred by three passes of a box blur in each
+ /// direction (close to a Gaussian).
+ fn blurred_alpha(src: &[u8], w: usize, h: usize, radius: usize) -> Vec<f32> {
+@@ -1788,13 +1818,15 @@ impl Document {
+         }
+         let swaps = self.swaps_light_layers()?;
+         let (mut layers, mut tiles, mut shapes, mut outlines) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
++        // each layer's opacity, and a PNG one's pixels
++        let mut drawn: Vec<(f64, Option<tiny_skia::Pixmap>)> = Vec::new();
+         let mut flat: Option<bool> = None;
+         let mut scaled = false;
+         // drawn as Icon Composer stacks them: the last listed first
+         for l in g.layers.iter().rev().filter(|l| !l.looks[k].hidden) {
+             let ll = &l.looks[k];
+             let image = self.images.iter().find(|i| i.file == l.image).unwrap();
+-            if ll.opacity != 1.0 || ll.blend != 0 || !image.svg {
++            if ll.blend != 0 || !image_like(image, look, ll, appearance) && (ll.opacity != 1.0 || !image.svg) {
+                 return Ok(None);
+             }
+             // every layer of the group glass, or every one flat (drawn as an image)
+@@ -1804,7 +1836,11 @@ impl Document {
+             flat = Some(!ll.glass);
+             let r = rect(image.width, image.height, look.position, ll.position)?;
+             scaled |= look.position.scale * ll.position.scale != 1.0;
+-            let tree = usvg::Tree::from_data(&image.data, &usvg::Options::default()).map_err(|e| format!("{}: {e}", image.file))?;
++            // a PNG has the shape of its canvas
++            let canvas = format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="{0}" height="{1}"><rect width="{0}" height="{1}"/></svg>"#, image.width, image.height);
++            let data = if image.svg { &image.data[..] } else { canvas.as_bytes() };
++            drawn.push((ll.opacity.clamp(0.0, 1.0) as f64, if image.svg { None } else { Some(draw_image(image, r)?) }));
++            let tree = usvg::Tree::from_data(data, &usvg::Options::default()).map_err(|e| format!("{}: {e}", image.file))?;
+             let (tw, th) = (tree.size().width() as f64, tree.size().height() as f64);
+             // at the scale itself from the corner rounded down, not at the size rounded (scales of 0.8, 0.93 and 1.05 of a 1,024-pt image)
+             let by = look.position.scale * ll.position.scale;
+@@ -1817,8 +1853,8 @@ impl Document {
+             let borrowed = if light { self.light_fill_with_alpha(ll.fill.as_ref())? } else { None };
+             let own_fill = if light { Some(borrowed.as_ref().unwrap_or(&self.fill)) } else { ll.fill.as_ref() };
+             // a layer without a fill of its own leaves shapes without paint out of its colours, but not of its light
+-            let all_filled = crate::pathraster::all_filled(&image.data);
+-            let svg = if own_fill.is_some() { &all_filled } else { &image.data };
++            let all_filled = crate::pathraster::all_filled(data);
++            let svg = if own_fill.is_some() { &all_filled[..] } else { data };
+             // a layer is cut at its own canvas and lit along the cut, where that ends inside the icon's
+             let within_canvas = |shapes: Vec<crate::pathraster::Polygon>, shadow: bool| {
+                 let (from, to, icon) = (at(0.0, 0.0), at(tw, th), CANVAS as f64);
+@@ -1953,16 +1989,40 @@ impl Document {
+         let size = CANVAS as usize;
+         let flat = flat == Some(true);
+         let draw = if appearance == Appearance::Tinted { crate::pathraster::grey_raster } else { crate::pathraster::raster };
+-        let raster = draw(&polys, (x0, y0, w, h), dither);
++        let mut covers = None;
++        let raster = if drawn.iter().all(|d| d.0 == 1.0 && d.1.is_none()) {
++            draw(&polys, (x0, y0, w, h), dither)
++        } else {
++            // each layer alone, taken through its opacity, over those below it
++            let mut texels = vec![0.0f64; w * h * 4];
++            let mut hidden = vec![0.0f64; w * h];
++            for (polys, (opacity, png)) in layers.iter().zip(&drawn) {
++                let own: Vec<f64> = match png {
++                    Some(p) => (0..w * h).flat_map(|i| p.data()[((i / w + y0 as usize) * size + i % w + x0 as usize) * 4..][..4].iter().map(|&v| v as f64 / 255.0)).collect(),
++                    None => draw(polys, (x0, y0, w, h), dither).chunks_exact(2).map(|b| crate::colour::half_to_f64(u16::from_le_bytes([b[0], b[1]]))).collect(),
++                };
++                for (under, own) in texels.chunks_exact_mut(4).zip(own.chunks_exact(4)) {
++                    let left = 1.0 - own[3] * opacity;
++                    (0..4).for_each(|k| under[k] = own[k] * opacity + under[k] * left);
++                }
++                if png.is_none() {
++                    hidden.iter_mut().zip(own.chunks_exact(4)).for_each(|(h, own)| *h = own[3] * opacity + *h * (1.0 - own[3] * opacity));
++                }
++            }
++            covers = drawn.iter().any(|d| d.1.is_some()).then_some(hidden);
++            texels.iter().flat_map(|v| crate::colour::to_half(*v).to_le_bytes()).collect()
++        };
+         Ok(Some(GlassGroup {
+             origin: (x0 as usize, y0 as usize),
+             rows,
+             width: w,
+             height: h,
+             raster,
++            covers,
+             // combined lighting lights the layers as one shape
+-            field: if look.lighting == 2 { crate::derived::group_field(&shapes, size, &corners) } else { crate::derived::field(&shapes.concat(), size, (x0 as usize, y0 as usize)) },
+-            shadow: crate::derived::shadow(&tiles, size),
++            // (nor has a group without glass any: its light isn't drawn)
++            field: if flat { vec![0; 8] } else if look.lighting == 2 { crate::derived::group_field(&shapes, size, &corners) } else { crate::derived::field(&shapes.concat(), size, (x0 as usize, y0 as usize)) },
++            shadow: if look.shadow_kind == 0 { vec![0; size * size] } else { crate::derived::shadow(&tiles, size) },
+             // tintable draws a layer-colour shadow as a neutral one (Overcast: 97.8% exact against 81.4%)
+             colour_shadow: (look.shadow_kind == 2 && appearance != Appearance::Tinted).then(|| crate::derived::colour_shadow(&tiles, size)),
+             translucency: look.translucency as f64,
+@@ -1991,9 +2051,11 @@ impl Document {
+             let shown: Vec<_> = g.layers.iter().filter(|l| !l.looks[k].hidden).collect();
+             for l in &shown {
+                 let ll = &l.looks[k];
+-                say(ll.opacity != 1.0, "a layer's opacity");
++                let image = self.images.iter().find(|i| i.file == l.image).unwrap();
++                let measured = image_like(image, look, ll, appearance);
++                say(ll.opacity != 1.0 && !measured, "a glass layer's opacity");
+                 say(ll.blend != 0, "a layer's blend-mode");
+-                say(self.images.iter().any(|i| i.file == l.image && !i.svg), "a PNG layer");
++                say(!image.svg && !measured, "a PNG layer");
+                 say(ll.glass != shown[0].looks[k].glass, "glass on some of a group's layers only");
+             }
+         }
+@@ -2022,7 +2084,7 @@ impl Document {
+         })
+     }
+ 
+-    /// What isn't exact yet where layers are shown in their SVG's own Display P3 colours, each with the most pixels of an image
++    /// What isn't exact yet where layers are translucent or shown in their SVG's own Display P3 colours, each with the most pixels of an image
+     /// that were off in the documents measured (docs/clean-room/icon-renderer.md), for the warnings that say so.
+     pub fn wide_doubts(&self, appearance: Appearance) -> Vec<(&'static str, &'static str)> {
+         let k = Appearance::ALL.iter().position(|a| *a == appearance).unwrap();
+@@ -2030,6 +2092,9 @@ impl Document {
+         let mut doubts = Vec::new();
+         for g in self.groups.iter().filter(|g| g.shown(appearance)) {
+             let shadow = g.looks[k].shadow_kind == 2 && !tinted;
++            if g.layers.iter().any(|l| !l.looks[k].hidden && l.looks[k].opacity != 1.0) {
++                doubts.push(("in the colours of a translucent layer, by a level", "45,351"));
++            }
+             for l in g.layers.iter().filter(|l| !l.looks[k].hidden && l.looks[k].fill.is_none()) {
+                 let Some(image) = self.images.iter().find(|i| i.file == l.image && i.svg) else { continue };
+                 let any = crate::pathraster::has_p3(&image.data);
+@@ -2053,8 +2118,8 @@ impl Document {
+     /// one over another, their inputs derived from the layers' polygons
+     /// alone (`pathraster`, `derived`), its half values made 8-bit as
+     /// Xcode's chain after the GPU does (`output`). None for a document
+-    /// outside what the model covers (PNG layers, translucent layers and
+-    /// groups, a background without layers, a group part glass and part
++    /// outside what the model covers (translucent and PNG layers but for some
++    /// without glass, `image_like`, translucent groups, a background without layers, a group part glass and part
+     /// flat, blur, blend modes, a clipped SVG on a glass layer), which keeps the flat rendering.
+     pub fn render_glass(&self, appearance: Appearance) -> Result<Option<GlassImage>, String> {
+         use crate::glass::{self, BodyWeight, CanvasRims, Field, Glass, HalfImage, IosFields, RimParams};
+@@ -2086,12 +2151,13 @@ impl Document {
+             _ => None,
+         };
+         let dark_fill = match background {
+-            Some(f) => !matches!(f, Fill::Automatic(..)) && !f.is_light_background()?,
++            Some(f) => !matches!(f, Fill::Automatic(..)) && f.is_dark()?,
+             None => appearance == Appearance::Dark,
+         };
+         let white_fill = background.is_some_and(Fill::is_white);
+         let mut glass: Option<Glass> = None;
+         for g in &groups {
++            let side = if g.flat { 1 } else { size + 2 };
+             glass = Some(Glass {
+                 appearance: match appearance {
+                     Appearance::Light => glass::Appearance::Any,
+@@ -2107,7 +2173,8 @@ impl Document {
+                 tex: size,
+                 layer: HalfImage { width: g.width, height: g.height, data: &g.raster },
+                 layer_origin: g.origin,
+-                field: Field::Derived(HalfImage { width: size + 2, height: size + 2, data: &g.field }),
++                covers: g.covers.as_deref(),
++                field: Field::Derived(HalfImage { width: side, height: side, data: &g.field }),
+                 shadow: &g.shadow,
+                 colour_shadow: g.colour_shadow.as_deref(),
+                 stops,
+@@ -2272,6 +2339,47 @@ mod tests {
+     }
+ 
+     /// One white colour of two makes a background white; a grey is sRGB's of its number.
++    /// Which gradients Xcode 27.1 drew its white hairline over.
++    #[test]
++    fn dark_backgrounds() {
++        let of = |stops: [f64; 2]| Fill::Linear(stops.map(|v| Color { space: 1, components: vec![v, v, v, 1.0] }).to_vec(), Orientation::default()).is_dark().unwrap();
++        assert!([[0.17, 0.17], [0.19, 0.19]].into_iter().all(of));
++        assert!(![[0.25, 0.05], [0.05, 0.25], [0.22, 0.18], [0.18, 0.22], [0.215, 0.17], [0.35, 0.02]].into_iter().any(of));
++    }
++
++    /// A layer without glass is drawn as an image, whatever its opacity, and a PNG one is too, which leaves the hairline as it is:
++    /// Xcode 27.1's pixels down the middle of the top edge.
++    #[test]
++    fn flat_layers_render_glass() {
++        use png::{BitDepth, ColorType, Encoder};
++        let doc = std::env::temp_dir().join(format!("actool-flat-layers-{}.icon", std::process::id()));
++        std::fs::create_dir_all(doc.join("Assets")).unwrap();
++        std::fs::write(doc.join("Assets/a.svg"), r##"<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024"><rect width="1024" height="1024" fill="#c03020"/></svg>"##).unwrap();
++        let mut file = Vec::new();
++        let mut encoder = Encoder::new(&mut file, 1024, 1024);
++        encoder.set_color(ColorType::Rgba);
++        encoder.set_depth(BitDepth::Eight);
++        encoder.write_header().unwrap().write_image_data(&[192, 48, 32, 128].repeat(1024 * 1024)).unwrap();
++        std::fs::write(doc.join("Assets/a.png"), file).unwrap();
++        // Rows 0 to 3 and 30, red first.
++        let cases = [
++            ("a.svg", 0.5, [[177, 135, 130], [170, 124, 119], [165, 117, 112], [162, 113, 108], [108, 37, 29]]),
++            ("a.png", 1.0, [[183, 145, 140], [172, 126, 122], [165, 117, 112], [162, 113, 108], [108, 37, 29]]),
++        ];
++        for (image, opacity, want) in cases {
++            let json = serde_json::json!({"fill": {"solid": "srgb:0.10000,0.10000,0.10000,1.00000"}, "groups": [{"layers": [{"glass": false, "image-name": image, "name": "a", "opacity": opacity}],
++                "shadow": {"kind": "none", "opacity": 0.5}, "specular": false, "translucency": {"enabled": false, "value": 0.5}}]});
++            let document = read_json(&doc, "A", Platform { mac: false }, &json).unwrap();
++            assert!(document.unmeasured(Appearance::Light).is_empty());
++            let raster = document.render_glass(Appearance::Light).unwrap().expect("drawn as an image").image;
++            for (y, want) in [0, 1, 2, 3, 30].into_iter().zip(want) {
++                let got = &raster.data[(y * 1024 + 560) * 4..][..3];
++                assert!(got.iter().zip(want).all(|(g, w): (&u8, i32)| (*g as i32 - w).abs() <= 1), "{image}, row {y}: {got:?}, not {want:?}");
++            }
++        }
++        std::fs::remove_dir_all(doc).unwrap();
++    }
++
+     #[test]
+     fn two_colour_backgrounds() {
+         let f = |v: Value| fill(&v).unwrap().unwrap();
+diff --git a/tools/apple_tools/crates/actool/src/image.rs b/tools/apple_tools/crates/actool/src/image.rs
+index 27bf7bd7..63bbcc51 100644
+--- a/tools/apple_tools/crates/actool/src/image.rs
++++ b/tools/apple_tools/crates/actool/src/image.rs
+@@ -203,13 +203,22 @@ pub fn decode_png_extended(bytes: &[u8]) -> Result<(Rgba, Option<Vec<u16>>), Str
+     // A profile is what counts, whatever a gamma and a display's
+     // chromaticities beside it say; but an sRGB chunk isn't one the format
+     // allows there.
+-    if find_chunk(bytes, b"sRGB").is_some() || !matches!(info.color_type, png::ColorType::Rgb | png::ColorType::Rgba | png::ColorType::Indexed) {
+-        return Err("this PNG's ICC profile with an sRGB chunk or grey pixels is not supported by this actool".into());
++    if find_chunk(bytes, b"sRGB").is_some() {
++        return Err("this PNG's ICC profile with an sRGB chunk is not supported by this actool".into());
+     }
+     if !sensible_chromaticities(bytes) {
+         return Err("chromaticities that aren't a display's, beside this PNG's ICC profile, are not supported by this actool".into());
+     }
+     check_depth(bytes, true)?;
++    if matches!(info.color_type, png::ColorType::Grayscale | png::ColorType::GrayscaleAlpha) {
++        let (grey, established) = crate::colour::grey_conversion(profile)?;
++        if !established {
++            crate::in_doubt("this grey PNG's ICC profile has a curve of its own: its converted greys may be one off Xcode's")?;
++        }
++        let mut image = decode_png(bytes)?;
++        image.data.chunks_exact_mut(4).for_each(|p| (0..3).for_each(|c| p[c] = grey[p[c] as usize]));
++        return Ok((image, None));
++    }
+     let conversion = crate::colour::conversion(profile)?;
+     let mut image = decode_png(bytes)?;
+     let extended = conversion.convert(&mut image.data);
+@@ -229,9 +238,10 @@ fn check_indexed(info: &png::Info, extended: &Option<Vec<u16>>) -> Result<(), St
+ 
+ /// An image set's 16-bit colour PNG at 8 bits: its samples in sRGB at 16
+ /// bits, each dithered by its pixel's place, then the colours premultiplied
+-/// (crate::output). A grey one has a 16-bit rendition too, as has one with
+-/// colours outside sRGB, which this actool doesn't write.
+-fn decode_16_bits(bytes: &[u8]) -> Result<Rgba, String> {
++/// (crate::output). One with colours outside sRGB has a 16-bit rendition too,
++/// whose values may be a last bit off Xcode's, as has a grey one, which this
++/// actool doesn't write.
++fn decode_16_bits(bytes: &[u8]) -> Result<(Rgba, Option<Vec<u16>>), String> {
+     let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+     decoder.set_transformations(png::Transformations::IDENTITY);
+     let mut reader = decoder.read_info().map_err(|e| e.to_string())?;
+@@ -255,6 +265,11 @@ fn decode_16_bits(bytes: &[u8]) -> Result<Rgba, String> {
+     let (width, height) = (info.width as usize, info.height as usize);
+     let samples: Vec<u16> = buf[..info.buffer_size()].chunks_exact(2).map(|v| u16::from_be_bytes([v[0], v[1]])).collect();
+     let mut data = Vec::with_capacity(4 * width * height);
++    let mut extended = None;
++    if !srgb && samples.chunks_exact(channels).any(|p| output.p3_to_srgb([p[0], p[1], p[2]], *p.get(3).unwrap_or(&65535)).is_none()) {
++        crate::in_doubt("a 16-bit PNG with colours outside sRGB: its 16-bit rendition's values may be a last bit off Xcode's")?;
++        extended = Some(Vec::with_capacity(4 * width * height));
++    }
+     for (at, p) in samples.chunks_exact(channels).enumerate() {
+         let (x, y) = (at % width, at / width);
+         let alpha = *p.get(3).unwrap_or(&65535);
+@@ -262,7 +277,13 @@ fn decode_16_bits(bytes: &[u8]) -> Result<Rgba, String> {
+         let colour = if srgb {
+             colour
+         } else {
+-            output.p3_to_srgb(colour, alpha).ok_or("a 16-bit PNG with colours outside sRGB is not supported by this actool: Xcode adds a 16-bit rendition")?
++            let (linear, clipped) = output.p3_as_srgb(colour);
++            if let Some(halves) = &mut extended {
++                let alpha = alpha as f64 / 65535.0;
++                halves.extend(linear.map(|l| crate::colour::to_half(crate::colorsync::encode(l) as f64 * alpha)));
++                halves.push(crate::colour::to_half(alpha));
++            }
++            clipped
+         };
+         data.extend([colour[0], colour[1], colour[2], alpha].map(|v| output.dither_8(v, x, y)));
+     }
+@@ -270,7 +291,7 @@ fn decode_16_bits(bytes: &[u8]) -> Result<Rgba, String> {
+     if image.is_gray() {
+         return Err("a 16-bit PNG whose pixels are all grey is not supported by this actool: Xcode adds a 16-bit rendition".into());
+     }
+-    Ok(image)
++    Ok((image, extended))
+ }
+ 
+ /// Decodes an image set's PNG: as [`decode_png_extended`], or one of 16 bits
+@@ -280,7 +301,7 @@ fn decode_16_bits(bytes: &[u8]) -> Result<Rgba, String> {
+ pub fn decode_set_png(bytes: &[u8]) -> Result<(Rgba, Option<Vec<u16>>), String> {
+     if bytes.get(12..16) != Some(b"CgBI") {
+         if bytes.get(24) == Some(&16) {
+-            return Ok((decode_16_bits(bytes)?, None));
++            return decode_16_bits(bytes);
+         }
+         return decode_png_extended(bytes);
+     }
+diff --git a/tools/apple_tools/crates/actool/src/imageset.rs b/tools/apple_tools/crates/actool/src/imageset.rs
+index 031c2f19..096d0c8f 100644
+--- a/tools/apple_tools/crates/actool/src/imageset.rs
++++ b/tools/apple_tools/crates/actool/src/imageset.rs
+@@ -980,7 +980,11 @@ fn read_set(name: &str, dir: &std::path::Path, id: u16, phone_and_pad: bool, pla
+             if entry.get("resizing").is_some() {
+                 return Err(format!("{}: a resizable JPEG is not supported by this actool", dir.display()));
+             }
+-            let (stored, width, height, orientation) = crate::jpeg::stored(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
++            let stored = crate::jpeg::stored(&bytes).or_else(|e| match crate::jpeg::stored_plain(&bytes).ok().filter(|_| relax_vector) {
++                Some(plain) => crate::in_doubt(&format!("{}: stored without its Exif, XMP and Photoshop metadata, but for its orientation: {e}", path.display())).map(|()| plain),
++                None => Err(e),
++            });
++            let (stored, width, height, orientation) = stored.map_err(|e| format!("{}: {e}", path.display()))?;
+             let mut attrs = vec![(car::ATTR_SCALE, scale as u16), (car::ATTR_IDENTIFIER, id), (car::ATTR_ELEMENT, car::ELEMENT_ICON), (car::ATTR_PART, car::PART_IMAGE)];
+             if appearance != 0 {
+                 attrs.push((car::ATTR_APPEARANCE, appearance));
+diff --git a/tools/apple_tools/crates/actool/src/jpeg.rs b/tools/apple_tools/crates/actool/src/jpeg.rs
+index a4cb83d7..7e8d643f 100644
+--- a/tools/apple_tools/crates/actool/src/jpeg.rs
++++ b/tools/apple_tools/crates/actool/src/jpeg.rs
+@@ -90,6 +90,46 @@ pub fn stored(j: &[u8]) -> Result<(Vec<u8>, u32, u32, u16), String> {
+     Ok((out, w, h, orientation))
+ }
+ 
++/// A JPEG whose metadata `stored` refuses, as [`stored`] with none but its
++/// colour profile, its kind and its orientation: Exif, XMP and Photoshop's,
++/// which say nothing of its pixels, are left out.
++pub fn stored_plain(j: &[u8]) -> Result<(Vec<u8>, u32, u32, u16), String> {
++    let mut out = j.get(..2).unwrap_or_default().to_vec();
++    let mut i = 2;
++    while let Some(head) = j.get(i..i + 4).filter(|h| h[0] == 0xff && h[1] != 0xda) {
++        let end = i + 2 + u16::from_be_bytes([head[2], head[3]]) as usize;
++        let segment = j.get(i..end).filter(|s| s.len() >= 4).ok_or("a truncated JPEG")?;
++        let body = &segment[4..];
++        if head[1] == 0xe1 && body.starts_with(b"Exif\0\0") {
++            if let Some(orientation) = orientation(&body[6..]) {
++                let mut tiff = b"Exif\0\0MM\0\x2a\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01".to_vec();
++                tiff.extend(orientation.to_be_bytes());
++                tiff.extend([0; 6]);
++                out.extend(self::segment(0xe1, &tiff)?);
++            }
++        } else if ![0xe1, 0xed].contains(&head[1]) {
++            out.extend_from_slice(segment);
++        }
++        i = end;
++    }
++    out.extend_from_slice(&j[i..]);
++    stored(&out)
++}
++
++/// The orientation of an Exif's main IFD, one of the eight.
++fn orientation(b: &[u8]) -> Option<u16> {
++    let big = match b.get(..4)? {
++        b"MM\0\x2a" => true,
++        b"II\x2a\0" => false,
++        _ => return None,
++    };
++    let t = Tiff { b, big };
++    let at = t.long(b.get(4..8)?) as usize;
++    let count = t.short(t.slice(at, 2).ok()?) as usize;
++    let entry = t.slice(at.checked_add(2)?, 12 * count).ok()?.chunks_exact(12).find(|e| t.short(e) == 0x112)?;
++    Some(t.short(&entry[8..])).filter(|v| t.short(&entry[2..]) == 3 && (1..=8).contains(v))
++}
++
+ fn segment(marker: u8, body: &[u8]) -> Result<Vec<u8>, String> {
+     let len = u16::try_from(body.len() + 2).map_err(|_| unsupported("metadata that outgrows its segment"))?;
+     Ok([&[0xff, marker], &len.to_be_bytes()[..], body].concat())
+@@ -1297,6 +1337,35 @@ mod tests {
+ 
+     type Entry = (u16, u16, u32, Vec<u8>);
+ 
++    /// Metadata that isn't written as Xcode does goes, but for the orientation.
++    #[test]
++    fn unsupported_metadata_left_out() {
++        for big in [true, false] {
++            let o = Order(big);
++            let mut tiff = if big { b"MM\0\x2a".to_vec() } else { b"II\x2a\0".to_vec() };
++            tiff.extend(o.long(8));
++            // A lens specification beside the orientation, in the main IFD's Exif.
++            let exif = [(0xa432, 5, 4, o.longs(&[4, 1, 4, 1, 2, 1, 2, 1]))];
++            let main = |at: usize| [(0x112, 3, 1, o.short(6)), (0x8769, 4, 1, o.long(at as u32))];
++            let at = 8 + o.ifd(8, &main(0), 0).len();
++            tiff.extend(o.ifd(8, &main(at), 0));
++            tiff.extend(o.ifd(at, &exif, 0));
++            let segments = |metadata: &[u8]| {
++                let icc = segment(0xe2, b"ICC_PROFILE\0\x01\x01profile").unwrap();
++                let frame = segment(0xc0, &[8, 0, 2, 0, 3, 1, 1, 0x11, 0]).unwrap();
++                [&[0xff, 0xd8][..], metadata, &icc, &frame, &segment(0xda, &[1, 1, 0, 0, 63, 0]).unwrap(), &[1, 2, 3, 0xff, 0xd9]].concat()
++            };
++            let j = segments(&segment(0xe1, &[b"Exif\0\0", tiff.as_slice()].concat()).unwrap());
++            assert!(stored(&j).is_err());
++            let (out, w, h, orientation) = stored_plain(&j).unwrap();
++            assert_eq!((w, h, orientation), (3, 2, 6));
++            assert!(out.windows(7).any(|w| w == b"profile") && out.ends_with(&[1, 2, 3, 0xff, 0xd9]));
++            assert!(!out.windows(2).any(|w| w == [0xa4, 0x32] || w == [0x32, 0xa4]));
++            // Without any it is as it would be stored.
++            assert_eq!(stored_plain(&segments(&[])), stored(&segments(&[])));
++        }
++    }
++
+     /// Numbers in one byte order.
+     #[derive(Clone, Copy)]
+     struct Order(bool);
+diff --git a/tools/apple_tools/crates/actool/src/main.rs b/tools/apple_tools/crates/actool/src/main.rs
+index 8cecc460..e32d953b 100644
+--- a/tools/apple_tools/crates/actool/src/main.rs
++++ b/tools/apple_tools/crates/actool/src/main.rs
+@@ -74,6 +74,8 @@ struct Options {
+     sticker_icon: std::cell::RefCell<Option<String>>,
+     /// `--alternate-app-icon`s, in the order given.
+     alternate_icons: Vec<String>,
++    /// `--include-all-app-icons`: every other icon is an alternate one.
++    all_icons: bool,
+     /// The catalogs' warnings, as Xcode prints them.
+     warnings: std::cell::RefCell<Vec<String>>,
+ }
+@@ -122,6 +124,7 @@ fn parse(args: Vec<String>) -> Result<Options, String> {
+             "--errors" | "--warnings" | "--notices" => {}
+             "--launch-image" => o.launch_image = Some(value(&a)?),
+             "--alternate-app-icon" => o.alternate_icons.push(value(&a)?),
++            "--include-all-app-icons" => o.all_icons = true,
+             "--accent-color" | "--widget-background-color" | "--sticker-pack-identifier-prefix"
+             | "--stickers-icon-role" | "--filter-for-device-model" | "--filter-for-device-os-version" | "--product-type" | "--development-region" => {
+                 let v = value(&a)?;
+@@ -156,8 +159,6 @@ fn hashed_identifier(name: &str) -> u16 {
+ }
+ 
+ thread_local! {
+-    /// The names `assign_identifiers` was last given.
+-    static NAMES: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+     /// The identifiers `assign_identifiers` gave names whose hashed
+     /// identifier was taken.
+     static REPLACED_IDENTIFIERS: std::cell::RefCell<std::collections::HashMap<String, u16>> = std::cell::RefCell::new(std::collections::HashMap::new());
+@@ -202,14 +203,6 @@ fn assign_identifiers(names: &[String]) {
+         }
+     }
+     REPLACED_IDENTIFIERS.with(|m| *m.borrow_mut() = replaced);
+-    NAMES.with(|n| *n.borrow_mut() = names.to_vec());
+-}
+-
+-/// Gives identifiers anew to the names that have them and `more`.
+-fn assign_more_identifiers(more: Vec<String>) {
+-    let mut names = NAMES.with(|n| n.borrow().clone());
+-    names.extend(more);
+-    assign_identifiers(&names);
+ }
+ 
+ struct IconImage {
+@@ -277,9 +270,46 @@ fn legacy_images(platform: &str, target: &str) -> bool {
+     }
+ }
+ 
++/// Whether an input is an Icon Composer document.
++fn is_document(p: &Path) -> bool {
++    p.extension().is_some_and(|e| e == "icon")
++}
++
+ /// Whether the inputs hold an Icon Composer document.
+ fn document_inputs(o: &Options) -> bool {
+-    o.inputs.iter().any(|p| p.extension().is_some_and(|e| e == "icon"))
++    o.inputs.iter().any(|p| is_document(p))
++}
++
++/// The inputs' Icon Composer documents that the app icon or an alternate one
++/// names, by name: Xcode leaves the others out (one probe).
++fn documents(o: &Options) -> Result<Vec<(String, PathBuf)>, String> {
++    let mut found: Vec<(String, PathBuf)> = Vec::new();
++    for p in o.inputs.iter().filter(|p| is_document(p)) {
++        let name = p.file_stem().unwrap_or_default().to_string_lossy().into_owned();
++        if o.app_icon.as_ref() != Some(&name) && !o.alternate_icons.contains(&name) {
++            continue;
++        }
++        if found.iter().any(|(n, _)| *n == name) {
++            return Err(format!("{}: two Icon Composer documents named alike are not supported by this actool", p.display()));
++        }
++        found.push((name, p.clone()));
++    }
++    Ok(found)
++}
++
++/// What `--include-all-app-icons` adds to the alternate icons: the icon sets
++/// with images for iOS and the documents, but for the app icon's own.
++fn all_alternates(o: &Options, scan: &Scan) -> Result<Vec<String>, String> {
++    let mut names = o.alternate_icons.clone();
++    for (name, dir) in &scan.icon_sets {
++        if app_icon_set(dir, true)?.is_some() {
++            names.push(name.clone());
++        }
++    }
++    names.extend(o.inputs.iter().filter(|p| is_document(p)).filter_map(|p| p.file_stem().map(|s| s.to_string_lossy().into_owned())));
++    let mut seen = std::collections::HashSet::new();
++    names.retain(|n| o.app_icon.as_ref() != Some(n) && seen.insert(n.clone()));
++    Ok(names)
+ }
+ 
+ pub(crate) fn has_entries(contents: &serde_json::Value, list: &str, field: &str) -> bool {
+@@ -675,16 +705,16 @@ fn flattened_images(o: &Options, doc: &Path) -> Result<Option<flattened::Flatten
+ 
+ /// Why the app icon is refused, as far as reading it tells: beside other
+ /// assets that are, so that all are listed at once.
+-fn icon_refusal(o: &Options, platform: &str, scan: &Scan, document: Option<&PathBuf>) -> Option<String> {
+-    if let Some(doc) = document {
+-        return flattened_images(o, doc).err();
++fn icon_refusal(o: &Options, platform: &str, scan: &Scan, documents: &[(String, PathBuf)]) -> Option<String> {
++    if let Some(e) = documents.iter().find_map(|(_, doc)| flattened_images(o, doc).err()) {
++        return Some(e);
+     }
+     let (_, dir) = scan.icon_sets.iter().find(|(n, _)| Some(n) == o.app_icon.as_ref())?;
+     app_icon_set(dir, platform == "ios").err()
+ }
+ 
+ /// Compiles the inputs, or says why it can't, a line for each asset.
+-fn run(o: &Options) -> Result<Vec<PathBuf>, Vec<String>> {
++fn run(o: &mut Options) -> Result<Vec<PathBuf>, Vec<String>> {
+     let mut refused = Vec::new();
+     match compile(o, &mut refused) {
+         Ok(outputs) if refused.is_empty() => return Ok(outputs),
+@@ -697,7 +727,7 @@ fn run(o: &Options) -> Result<Vec<PathBuf>, Vec<String>> {
+ }
+ 
+ /// The files written; none of an asset is where any is `refused`.
+-fn compile(o: &Options, refused: &mut Vec<String>) -> Result<Vec<PathBuf>, String> {
++fn compile(o: &mut Options, refused: &mut Vec<String>) -> Result<Vec<PathBuf>, String> {
+     let out_dir = o.compile.clone().unwrap();
+     if !o.alternate_icons.is_empty() && (platform_name(&o.platform)? != "ios" || o.app_icon.is_none() || o.target_devices.iter().any(|d| d == "mac")) {
+         return Err("alternate app icons other than an iOS app's beside its --app-icon are not supported by this actool".into());
+@@ -712,9 +742,19 @@ fn compile(o: &Options, refused: &mut Vec<String>) -> Result<Vec<PathBuf>, Strin
+     let mut outputs = Vec::new();
+ 
+     // An Icon Composer document is an input of its own; catalogs are the rest.
+-    let is_document = |p: &PathBuf| p.extension().is_some_and(|e| e == "icon");
+     let catalogs: Vec<PathBuf> = o.inputs.iter().filter(|p| !is_document(p)).cloned().collect();
+     let mut scan = scan(&catalogs)?;
++    if o.all_icons {
++        if platform != "ios" || o.app_icon.is_none() {
++            return Err("--include-all-app-icons is supported by this actool for an iOS app's --app-icon only".into());
++        }
++        o.alternate_icons = all_alternates(o, &scan)?;
++    }
++    let o = &*o;
++    let documents = documents(o)?;
++    if let Some(name) = o.alternate_icons.iter().find(|a| !scan.icon_sets.iter().chain(&documents).any(|(n, _)| n == *a)) {
++        return Err(format!("none of the inputs is an app icon set or an Icon Composer document named \"{name}\""));
++    }
+     {
+         // Every named asset the catalog compiles, for identifiers that collide.
+         let mut names: Vec<String> = Vec::new();
+@@ -725,6 +765,16 @@ fn compile(o: &Options, refused: &mut Vec<String>) -> Result<Vec<PathBuf>, Strin
+             names.push(atlas.name.clone());
+             names.extend(atlas.members.iter().map(|(n, _)| n.clone()));
+         }
++        // And the documents' own, which share the identifiers (seven probes:
++        // two images of one identifier, three, and an image with that of a
++        // group, a colour, or the document; the ten documents of an app).
++        for (name, doc) in &documents {
++            let mac = o.target_devices.iter().any(|d| d == "mac");
++            match icon::read(doc, name, icon::Platform { mac }).and_then(|d| d.names()) {
++                Ok(own) => names.extend(own),
++                Err(e) => refused.push(e),
++            }
++        }
+         assign_identifiers(&names);
+     }
+     // An asset refused doesn't keep the others from being looked at.
+@@ -761,10 +811,7 @@ fn compile(o: &Options, refused: &mut Vec<String>) -> Result<Vec<PathBuf>, Strin
+     if platform != "vision" {
+         named(&mut scan.solid_stacks);
+     }
+-    let document = o.inputs.iter().find(|p| is_document(p) && o.app_icon.as_deref().is_some_and(|n| p.file_stem().is_some_and(|s| s.to_string_lossy() == n)));
+-    if let Some(p) = o.inputs.iter().find(|p| is_document(p) && Some(*p) != document) {
+-        return Err(format!("{}: only the app icon's own Icon Composer document is supported by this actool", p.display()));
+-    }
++    let document = documents.iter().find(|(n, _)| o.app_icon.as_ref() == Some(n)).map(|(_, p)| p);
+     let mac = platform == "macosx";
+     // A macOS Icon Composer document's smallest flattened images take the
+     // first atlas at 2x.
+@@ -807,7 +854,7 @@ fn compile(o: &Options, refused: &mut Vec<String>) -> Result<Vec<PathBuf>, Strin
+     if !refused.is_empty() {
+         refused.extend(images.err());
+         refused.extend(stacks.err());
+-        refused.extend(icon_refusal(o, platform, &scan, document));
++        refused.extend(icon_refusal(o, platform, &scan, &documents));
+         return Ok(Vec::new());
+     }
+     let (mut images, stacks) = (images?, stacks?);
+@@ -885,8 +932,16 @@ fn compile(o: &Options, refused: &mut Vec<String>) -> Result<Vec<PathBuf>, Strin
+             if scan.icon_sets.iter().any(|(n, _)| n == name) {
+                 return Err(format!("{name}: both an Icon Composer document and an app icon set; this actool compiles one"));
+             }
+-            let flat = flattened_images(o, doc)?;
+-            return document_icon(o, &out_dir, platform, name, doc, outputs, images, flat.as_ref());
++            if platform == "macosx" {
++                let flat = flattened_images(o, doc)?;
++                return mac_document_icon(o, &out_dir, platform, name, doc, outputs, images, flat.as_ref());
++            }
++            let mut compiled = ios_documents(o, platform, &documents)?;
++            let mut icon = compiled.remove(compiled.iter().position(|d| d.name == *name).expect("the app icon's document"));
++            images.facets.append(&mut icon.facets);
++            let alternates = alternate_icons(o, &scan, compiled, &mut images, phone, pad)?;
++            images.renditions.extend(alternates);
++            return ios_document_bundle(o, &out_dir, platform, icon, images, outputs);
+         }
+         (Some(name), None) if scan.sticker_icons.iter().any(|(n, _)| n == name) => None,
+         (Some(name), None) => {
+@@ -949,20 +1004,45 @@ fn compile(o: &Options, refused: &mut Vec<String>) -> Result<Vec<PathBuf>, Strin
+     if renditions.is_empty() {
+         return Err("--target-device iphone and/or ipad is required".into());
+     }
+-    // Alternate icons are compiled as the primary is, but for the bundle's
+-    // flat icons, and named in the partial Info.plist (two probes).
++    renditions.extend(alternate_icons(o, &scan, ios_documents(o, platform, &documents)?, &mut images, phone, pad)?);
++    finish(o, &out_dir, platform, Some(&icon_name), false, renditions, images, Kind::Ios { phone: Some(phone_icons), pad: Some(pad_icons) }, outputs)
++}
++
++/// Alternate icons' renditions, and their facets added to `images`: compiled as
++/// the primary is, but for the bundle's flat icons, and named in the partial
++/// Info.plist (two probes), whichever of an icon set and an Icon Composer
++/// document it and they are (three probes and an app's nine documents).
++fn alternate_icons(o: &Options, scan: &Scan, mut documents: Vec<IosDocument>, images: &mut imageset::Compiled, phone: bool, pad: bool) -> Result<Vec<car::Rendition>, String> {
++    let mut renditions = Vec::new();
++    let mut compiled: Vec<&String> = Vec::new();
+     for alternate in &o.alternate_icons {
+-        let (_, dir) = scan.icon_sets.iter().find(|(n, _)| n == alternate).ok_or_else(|| format!("none of the input catalogs contains an app icon set named \"{alternate}\""))?;
+-        let Some(IconSource::Single(file, image, variants)) = app_icon_set(dir, true)? else {
+-            return Err(format!("{}: an alternate app icon other than a single-size one is not supported by this actool", dir.display()));
+-        };
+-        renditions.extend(single_icon_renditions(alternate, &file, &image, &variants, phone, pad));
+-        images.facets.push(car::Facet {
+-            name: alternate.clone(),
+-            attrs: vec![(car::ATTR_ELEMENT, car::ELEMENT_ICON), (car::ATTR_PART, car::PART_ICON_IMAGE), (car::ATTR_IDENTIFIER, name_identifier(alternate))],
+-        });
++        if o.app_icon.as_ref() == Some(alternate) || compiled.contains(&alternate) {
++            return Err(format!("the alternate app icon \"{alternate}\", given twice or as the primary one too, is not supported by this actool"));
++        }
++        compiled.push(alternate);
++        let set = scan.icon_sets.iter().find(|(n, _)| n == alternate);
++        if let Some(at) = documents.iter().position(|d| d.name == *alternate) {
++            if set.is_some() {
++                return Err(format!("{alternate}: both an Icon Composer document and an app icon set; this actool compiles one"));
++            }
++            let icon = documents.remove(at);
++            images.facets.extend(icon.facets);
++            renditions.extend(icon.renditions);
++        } else {
++            let (_, dir) = set.expect("compile looked for it");
++            let Some(IconSource::Single(file, image, variants)) = app_icon_set(dir, true)? else {
++                return Err(format!("{}: an alternate app icon other than a single-size one is not supported by this actool", dir.display()));
++            };
++            renditions.extend(single_icon_renditions(alternate, &file, &image, &variants, phone, pad));
++        }
++        images.facets.push(icon_facet(alternate));
+     }
+-    finish(o, &out_dir, platform, Some(&icon_name), false, renditions, images, Kind::Ios { phone: Some(phone_icons), pad: Some(pad_icons) }, outputs)
++    Ok(renditions)
++}
++
++/// An app icon's own facet.
++fn icon_facet(name: &str) -> car::Facet {
++    car::Facet { name: name.to_string(), attrs: vec![(car::ATTR_ELEMENT, car::ELEMENT_ICON), (car::ATTR_PART, car::PART_ICON_IMAGE), (car::ATTR_IDENTIFIER, name_identifier(name))] }
+ }
+ 
+ /// A single-size iOS app icon's renditions: per target idiom, the 1024 px
+@@ -1312,7 +1392,7 @@ fn finish(o: &Options, out_dir: &Path, platform: &str, icon_name: Option<&str>,
+         key_format,
+         facets: icon_name
+             .filter(|_| !matches!(kind, Kind::Stack))
+-            .map(|n| car::Facet { name: n.to_string(), attrs: vec![(car::ATTR_ELEMENT, car::ELEMENT_ICON), (car::ATTR_PART, car::PART_ICON_IMAGE), (car::ATTR_IDENTIFIER, name_identifier(n))] })
++            .map(icon_facet)
+             .into_iter()
+             .chain(images.facets)
+             .collect(),
+@@ -1502,9 +1582,9 @@ fn per_size_icon(o: &Options, out_dir: &Path, platform: &str, icon_name: &str, s
+ /// Says that a document's images are drawn flat, without Xcode's glass: a
+ /// warning, or an error as `in_doubt`'s, unless whatever this actool draws
+ /// is accepted (`--config=relaxed`).
+-fn drawn_flat(o: &Options, doc: &Path, images: &str, why: &str) -> Result<(), String> {
++fn drawn_flat(relax_vector: bool, doc: &Path, images: &str, why: &str) -> Result<(), String> {
+     let what = format!("{}: the {images} may differ from Xcode's: this actool can't draw glass {why} yet, so there is none", doc.display());
+-    in_doubt_unless(o.relax_vector, &what)
++    in_doubt_unless(relax_vector, &what)
+ }
+ 
+ /// A warning where whatever this actool draws is `accepted`, and `in_doubt`'s say otherwise.
+@@ -1516,150 +1596,199 @@ fn in_doubt_unless(accepted: bool, what: &str) -> Result<(), String> {
+     in_doubt(what)
+ }
+ 
+-/// An Icon Composer document, relaxed: its layers as Xcode compiles them,
++/// A macOS app's Icon Composer document, relaxed: its layers as Xcode compiles them,
+ /// beside this actool's own renderings where Xcode writes its flattened
+ /// images (docs/clean-room/actool.md#icon-composer-documents).
+ #[allow(clippy::too_many_arguments)]
+-fn document_icon(o: &Options, out_dir: &Path, platform: &str, name: &str, doc: &Path, mut outputs: Vec<PathBuf>, images: imageset::Compiled, flat: Option<&flattened::Flattened>) -> Result<Vec<PathBuf>, String> {
++fn mac_document_icon(o: &Options, out_dir: &Path, platform: &str, name: &str, doc: &Path, mut outputs: Vec<PathBuf>, images: imageset::Compiled, flat: Option<&flattened::Flattened>) -> Result<Vec<PathBuf>, String> {
+     let mac = o.target_devices.iter().any(|d| d == "mac");
+-    let phone = o.target_devices.iter().any(|d| d == "iphone");
+-    let pad = o.target_devices.iter().any(|d| d == "ipad");
+-    let ios = platform == "ios" && (phone || pad) && !mac && o.target_devices.iter().all(|d| d == "iphone" || d == "ipad");
+-    if !(ios || (platform == "macosx" && mac && o.target_devices.len() == 1)) {
+-        return Err(format!("{}: Icon Composer documents are supported by this actool for iOS (--target-device iphone and/or ipad) and macOS (--target-device mac)", doc.display()));
+-    }
+-    if !o.alternate_icons.is_empty() {
+-        return Err(format!("{}: an Icon Composer document beside alternate icons is not supported by this actool", doc.display()));
++    if platform != "macosx" || !mac || o.target_devices.len() != 1 {
++        return Err(unsupported_document(doc));
+     }
+     let document = icon::read(doc, name, icon::Platform { mac })?;
+-    // The document's names share the catalog's identifiers: given out again with them (seven probes: two images of one
+-    // identifier, three, and an image with that of a group, a colour, or the document).
+-    let names: Vec<String> = document.layered()?.facets.into_iter().map(|f| f.name).chain([name.to_string()]).collect();
+-    assign_more_identifiers(names);
+-    if images.facets.iter().any(|f| f.attrs.iter().any(|a| a.0 == car::ATTR_IDENTIFIER && a.1 != name_identifier(&f.name))) {
+-        return Err(format!("{}: a name of the document sharing the identifier of one in a catalog is not supported by this actool", doc.display()));
+-    }
+     let layered = document.layered()?;
+     let id = name_identifier(name);
+     // For macOS, the document's smallest flattened images (2x, no
+     // appearance, translucent colour) are packed with the catalog's images
+     // of that group small enough to pack, in an atlas whose pixels can't then
+     // be Xcode's (one of the holdout's catalogs).
+-    if mac && images.packable.contains(&(2, 0, (0, 0), false, false)) {
++    if images.packable.contains(&(2, 0, (0, 0), false, false)) {
+         return Err(format!("{}: an Icon Composer document beside translucent colour images small enough to pack at 2x is not supported by this actool for macOS", doc.display()));
+     }
+     let mut compiled = imageset::Compiled { facets: layered.facets, renditions: layered.renditions, ..Default::default() };
+     compiled.facets.extend(images.facets);
+     compiled.renditions.extend(images.renditions);
+-    if mac {
+-        // macOS: the light appearance at 16 to 512 pt @2x and 1024 pt @1x,
+-        // packed as an icon set's images are, and the icon family.
+-        // Xcode's, pre-rendered (each size drawn anew), else this actool's
+-        // own rendering resampled to each.
+-        let own = match flat {
+-            Some(_) => None,
+-            None => {
+-                drawn_flat(o, doc, "macOS images", "for macOS")?;
+-                Some(document.render_mac()?.to_bgra())
+-            }
+-        };
+-        let at = |px: usize| own.as_ref().map(|own| image::resize(own, px, px).unpremultiplied_rgba());
+-        let mut slots = Vec::new();
+-        for (size, scale) in [(16, 2), (32, 2), (64, 2), (128, 2), (256, 2), (512, 2), (1024, 1)] {
+-            let filename = icon::raster_name(name, size, "NSAppearanceNameSystem");
+-            let image = match flat {
+-                Some(f) => f.get(&format!("mac/{size}@{scale}x"))?.clone(),
+-                None => at((size * scale) as usize).unwrap(),
+-            };
+-            slots.push(iconset::Slot { idiom: "mac", subtype: 0, size: size as f64, scale, file: PathBuf::new(), filename, image: Some(image), universal: false });
++    // macOS: the light appearance at 16 to 512 pt @2x and 1024 pt @1x,
++    // packed as an icon set's images are, and the icon family.
++    // Xcode's, pre-rendered (each size drawn anew), else this actool's
++    // own rendering resampled to each.
++    let own = match flat {
++        Some(_) => None,
++        None => {
++            drawn_flat(o.relax_vector, doc, "macOS images", "for macOS")?;
++            Some(document.render_mac()?.to_bgra())
+         }
+-        let rasters = iconset::compile_with(name, id, &slots, false, false, false, true, false)?;
+-        let member = |kind: &str, px: usize| -> Result<image::Rgba, String> {
+-            match flat {
+-                Some(f) => Ok(f.get(&format!("mac/icns/{kind}"))?.clone()),
+-                None => Ok(at(px).unwrap().premultiplied_round_trip()),
+-            }
++    };
++    let at = |px: usize| own.as_ref().map(|own| image::resize(own, px, px).unpremultiplied_rgba());
++    let mut slots = Vec::new();
++    for (size, scale) in [(16, 2), (32, 2), (64, 2), (128, 2), (256, 2), (512, 2), (1024, 1)] {
++        let filename = icon::raster_name(name, size, "NSAppearanceNameSystem");
++        let image = match flat {
++            Some(f) => f.get(&format!("mac/{size}@{scale}x"))?.clone(),
++            None => at((size * scale) as usize).unwrap(),
+         };
+-        let icns = image::icns(&[
+-            (b"ic13", image::plain_png(&member("ic13", 256)?, false)),
+-            (b"ic11", image::plain_png(&member("ic11", 32)?, false)),
+-            (b"ic04", image::icns_argb(&member("ic04", 16)?)),
+-            (b"ic07", image::plain_png(&member("ic07", 128)?, false)),
+-        ]);
+-        let p = out_dir.join(format!("{name}.icns"));
+-        std::fs::write(&p, icns).map_err(|e| e.to_string())?;
+-        outputs.push(p);
+-        return finish(o, out_dir, platform, Some(name), rasters.has_dimension1, rasters.renditions, compiled, Kind::MacLayered, outputs);
++        slots.push(iconset::Slot { idiom: "mac", subtype: 0, size: size as f64, scale, file: PathBuf::new(), filename, image: Some(image), universal: false });
+     }
+-
+-    // iOS: per target idiom, the 1024 px image of each appearance (opaque
+-    // BGRA; a Tintable one grey throughout, two in grey) and the index of its sizes; the bundle's icons
+-    // from the default appearance's, as an icon set's.
+-    let mut renditions = Vec::new();
+-    let raster = |label: &str, appearance: icon::Appearance| -> Result<icon::GlassImage, String> {
++    let rasters = iconset::compile_with(name, id, &slots, false, false, false, true, false)?;
++    let member = |kind: &str, px: usize| -> Result<image::Rgba, String> {
+         match flat {
+-            Some(f) => Ok(icon::GlassImage { image: f.get(&format!("ios/{label}"))?.clone(), grey: None }),
+-            // the glass rendering where the model covers the document, else the flat one
+-            None => match document.render_glass(appearance)? {
+-                Some(r) => {
+-                    for (what, pixels) in document.wide_doubts(appearance) {
+-                        in_doubt_unless(o.relax_vector, &format!("{}: the {label} image may differ from Xcode's {what}, in up to {pixels} of its 1,048,576 pixels as far as measured", doc.display()))?;
+-                    }
+-                    if document.grazes(appearance) {
+-                        in_doubt_unless(o.relax_vector, &format!("{}: the {label} image may differ from Xcode's where a shape only grazes the icon's edge, in up to 95,619 of its 1,048,576 pixels as far as measured", doc.display()))?;
+-                    }
+-                    if r.grey.as_ref().is_some_and(|g| g.stored().is_none()) {
+-                        in_doubt_unless(o.relax_vector, &format!("{}: Xcode may store the {label} image, grey but for traces of colour, in grey", doc.display()))?;
+-                    }
+-                    Ok(r)
+-                }
+-                None => {
+-                    let settings = document.unmeasured(appearance);
+-                    let why = if settings.is_empty() { "the shapes of its layers".to_string() } else { settings.join(", ") };
+-                    drawn_flat(o, doc, &format!("{label} image"), &format!("for {why}"))?;
+-                    Ok(icon::GlassImage { image: document.render(appearance)?, grey: None })
+-                }
+-            },
++            Some(f) => Ok(f.get(&format!("mac/icns/{kind}"))?.clone()),
++            None => Ok(at(px).unwrap().premultiplied_round_trip()),
+         }
+     };
+-    let any = raster("any", icon::Appearance::Light)?.image;
+-    let rasters = [
+-        (None, "UIAppearanceAny", icon::GlassImage { image: any.clone(), grey: None }),
+-        (Some(icon::Appearance::Dark.value(false)), "UIAppearanceDark", raster("dark", icon::Appearance::Dark)?),
+-        (Some(TINTED), "ISAppearanceTintable", raster("tintable", icon::Appearance::Tinted)?),
++    let icns = image::icns(&[
++        (b"ic13", image::plain_png(&member("ic13", 256)?, false)),
++        (b"ic11", image::plain_png(&member("ic11", 32)?, false)),
++        (b"ic04", image::icns_argb(&member("ic04", 16)?)),
++        (b"ic07", image::plain_png(&member("ic07", 128)?, false)),
++    ]);
++    let p = out_dir.join(format!("{name}.icns"));
++    std::fs::write(&p, icns).map_err(|e| e.to_string())?;
++    outputs.push(p);
++    finish(o, out_dir, platform, Some(name), rasters.has_dimension1, rasters.renditions, compiled, Kind::MacLayered, outputs)
++}
++
++fn unsupported_document(doc: &Path) -> String {
++    format!("{}: Icon Composer documents are supported by this actool for iOS (--target-device iphone and/or ipad) and macOS (--target-device mac)", doc.display())
++}
++
++/// An Icon Composer document compiled for iOS.
++struct IosDocument {
++    name: String,
++    /// Xcode's own flattened images, if given.
++    flat: Option<flattened::Flattened>,
++    /// Of its layers, not its own.
++    facets: Vec<car::Facet>,
++    /// Its layers' and its flattened images'.
++    renditions: Vec<car::Rendition>,
++    /// The default appearance's image, 1024 px, for the bundle's icons.
++    any: image::Rgba,
++}
++
++/// An appearance's flattened image of an iOS document, 1024 px: Xcode's own
++/// where given, else this actool's.
++fn ios_raster(relax_vector: bool, doc: &Path, document: &icon::Document, flat: Option<&flattened::Flattened>, label: &str, appearance: icon::Appearance) -> Result<icon::GlassImage, String> {
++    match flat {
++        Some(f) => Ok(icon::GlassImage { image: f.get(&format!("ios/{label}"))?.clone(), grey: None }),
++        // the glass rendering where the model covers the document, else the flat one
++        None => match document.render_glass(appearance)? {
++            Some(r) => {
++                for (what, pixels) in document.wide_doubts(appearance) {
++                    in_doubt_unless(relax_vector, &format!("{}: the {label} image may differ from Xcode's {what}, in up to {pixels} of its 1,048,576 pixels as far as measured", doc.display()))?;
++                }
++                if document.grazes(appearance) {
++                    in_doubt_unless(relax_vector, &format!("{}: the {label} image may differ from Xcode's where a shape only grazes the icon's edge, in up to 95,619 of its 1,048,576 pixels as far as measured", doc.display()))?;
++                }
++                if r.grey.as_ref().is_some_and(|g| g.stored().is_none()) {
++                    in_doubt_unless(relax_vector, &format!("{}: Xcode may store the {label} image, grey but for traces of colour, in grey", doc.display()))?;
++                }
++                Ok(r)
++            }
++            None => {
++                let settings = document.unmeasured(appearance);
++                let why = if settings.is_empty() { "the shapes of its layers".to_string() } else { settings.join(", ") };
++                drawn_flat(relax_vector, doc, &format!("{label} image"), &format!("for {why}"))?;
++                Ok(icon::GlassImage { image: document.render(appearance)?, grey: None })
++            }
++        },
++    }
++}
++
++/// Compiles iOS Icon Composer documents, the app's icon and alternate ones, in
++/// their order. Their images are drawn at once, on several threads.
++fn ios_documents(o: &Options, platform: &str, documents: &[(String, PathBuf)]) -> Result<Vec<IosDocument>, String> {
++    let phone = o.target_devices.iter().any(|d| d == "iphone");
++    let pad = o.target_devices.iter().any(|d| d == "ipad");
++    let mut read = Vec::new();
++    for (name, doc) in documents {
++        if platform != "ios" || !(phone || pad) || o.target_devices.iter().any(|d| d != "iphone" && d != "ipad") {
++            return Err(unsupported_document(doc));
++        }
++        read.push((icon::read(doc, name, icon::Platform { mac: false })?, flattened_images(o, doc)?));
++    }
++    // Per target idiom, the 1024 px image of each appearance (opaque
++    // BGRA; a Tintable one grey throughout, two in grey) and the index of its
++    // sizes; the bundle's icons from the default appearance's, as an icon
++    // set's.
++    const IMAGES: [(&str, &str, icon::Appearance, Option<u16>); 3] = [
++        ("any", "UIAppearanceAny", icon::Appearance::Light, None),
++        ("dark", "UIAppearanceDark", icon::Appearance::Dark, Some(1)),
++        ("tintable", "ISAppearanceTintable", icon::Appearance::Tinted, Some(TINTED)),
+     ];
+-    for (wanted, idiom) in [(phone, car::IDIOM_PHONE), (pad, car::IDIOM_PAD)] {
+-        if !wanted {
+-            continue;
+-        }
+-        renditions.push(car::Rendition {
+-            attrs: vec![(car::ATTR_SCALE, 1), (car::ATTR_IDIOM, idiom), (car::ATTR_IDENTIFIER, id), (car::ATTR_ELEMENT, car::ELEMENT_ICON), (car::ATTR_PART, car::PART_MULTISIZED_IMAGE)],
+-            csi: car::multisized_csi(name, &[(1024, 1024, 1)]),
+-        });
+-        for (appearance, appearance_name, image) in &rasters {
+-            let mut attrs = vec![(car::ATTR_SCALE, 1), (car::ATTR_IDIOM, idiom), (car::ATTR_DIMENSION2, 1), (car::ATTR_IDENTIFIER, id), (car::ATTR_ELEMENT, car::ELEMENT_ICON), (car::ATTR_PART, car::PART_ICON_IMAGE)];
+-            if let Some(a) = appearance {
+-                attrs.push((car::ATTR_APPEARANCE, *a));
++    let work: Vec<(usize, usize)> = (0..read.len()).flat_map(|d| (0..IMAGES.len()).map(move |k| (d, k))).collect();
++    // What of `o` a worker uses.
++    let (relax_vector, mut errors) = (o.relax_vector, Vec::new());
++    // Each image and its renditions, with the attributes that aren't alike in all.
++    type Drawn = (image::Rgba, Vec<(Option<(u16, u16)>, Vec<u8>)>);
++    let drawn: Vec<Drawn> = threads::map(&work, &mut errors, |&(d, k)| {
++        let ((name, doc), (document, flat), (label, appearance_name, appearance, _)) = (&documents[d], &read[d], IMAGES[k]);
++        let raster = ios_raster(relax_vector, doc, document, flat.as_ref(), label, appearance)?;
++        let filename = icon::raster_name(name, 1024, appearance_name);
++        let opaque = car::MlecVersions::opacity(true);
++        // One grey throughout is two: grey bytes, and beside them grey halves
++        let csis = match raster.grey.as_ref().filter(|g| g.stored() == Some(true)) {
++            Some(grey) => {
++                let bytes: Vec<u8> = raster.image.data.chunks_exact(4).flat_map(|p| [p[1], 255]).collect();
++                vec![(None, car::icon_image_gray_csi(&filename, 1024, 1024, 1, &bytes, opaque)), (Some((car::ATTR_GAMUT, 1)), car::icon_image_gray16_csi(&filename, 1024, 1024, 1, &grey.halves, opaque))]
+             }
+-            let filename = icon::raster_name(name, 1024, appearance_name);
+-            let opaque = car::MlecVersions::opacity(true);
+-            // One grey throughout is two: grey bytes, and beside them grey halves
+-            if let Some(grey) = image.grey.as_ref().filter(|g| g.stored() == Some(true)) {
+-                let bytes: Vec<u8> = image.image.data.chunks_exact(4).flat_map(|p| [p[1], 255]).collect();
+-                renditions.push(car::Rendition { attrs: attrs.clone(), csi: car::icon_image_gray_csi(&filename, 1024, 1024, 1, &bytes, opaque) });
+-                attrs.push((car::ATTR_GAMUT, 1));
+-                renditions.push(car::Rendition { attrs, csi: car::icon_image_gray16_csi(&filename, 1024, 1024, 1, &grey.halves, opaque) });
+-                continue;
++            None => vec![(None, car::icon_image_csi(&filename, 1024, 1024, 1, &raster.image.to_bgra().data, opaque))],
++        };
++        Ok((raster.image, csis))
++    });
++    if let Some(e) = errors.into_iter().next() {
++        return Err(e);
++    }
++    let mut drawn = drawn.into_iter();
++    let mut out = Vec::new();
++    for ((name, _), (document, flat)) in documents.iter().zip(read) {
++        let images: Vec<Drawn> = drawn.by_ref().take(IMAGES.len()).collect();
++        let id = name_identifier(name);
++        let mut renditions = Vec::new();
++        for idiom in [(phone, car::IDIOM_PHONE), (pad, car::IDIOM_PAD)].into_iter().filter(|i| i.0).map(|i| i.1) {
++            renditions.push(car::Rendition {
++                attrs: vec![(car::ATTR_SCALE, 1), (car::ATTR_IDIOM, idiom), (car::ATTR_IDENTIFIER, id), (car::ATTR_ELEMENT, car::ELEMENT_ICON), (car::ATTR_PART, car::PART_MULTISIZED_IMAGE)],
++                csi: car::multisized_csi(name, &[(1024, 1024, 1)]),
++            });
++            for ((_, _, _, appearance), (_, csis)) in IMAGES.iter().zip(&images) {
++                for (more, csi) in csis {
++                    let mut attrs = vec![(car::ATTR_SCALE, 1), (car::ATTR_IDIOM, idiom), (car::ATTR_DIMENSION2, 1), (car::ATTR_IDENTIFIER, id), (car::ATTR_ELEMENT, car::ELEMENT_ICON), (car::ATTR_PART, car::PART_ICON_IMAGE)];
++                    attrs.extend(appearance.map(|a| (car::ATTR_APPEARANCE, a)));
++                    attrs.extend(*more);
++                    renditions.push(car::Rendition { attrs, csi: csi.clone() });
++                }
+             }
+-            renditions.push(car::Rendition { attrs, csi: car::icon_image_csi(&filename, 1024, 1024, 1, &image.image.to_bgra().data, opaque) });
+         }
++        let layered = document.layered()?;
++        renditions.extend(layered.renditions);
++        let any = images.into_iter().next().expect("the default appearance's image").0;
++        out.push(IosDocument { name: name.clone(), flat, facets: layered.facets, renditions, any });
+     }
+-    let bgra = any.to_bgra();
++    Ok(out)
++}
++
++/// The bundle's flat icons of an iOS app's document, its catalog and its
++/// partial Info.plist.
++#[allow(clippy::too_many_arguments)]
++fn ios_document_bundle(o: &Options, out_dir: &Path, platform: &str, icon: IosDocument, compiled: imageset::Compiled, mut outputs: Vec<PathBuf>) -> Result<Vec<PathBuf>, String> {
++    let phone = o.target_devices.iter().any(|d| d == "iphone");
++    let pad = o.target_devices.iter().any(|d| d == "ipad");
++    let name = icon.name.as_str();
++    let bgra = icon.any.to_bgra();
+     let cgbi = !o.platform.ends_with("simulator") && o.compress_pngs;
+     for (file, label, size) in [(format!("{name}60x60@2x.png"), "60x60@2x", 120), (format!("{name}76x76@2x~ipad.png"), "76x76@2x~ipad", 152)] {
+         // Xcode draws these from its 16-bit rendering: its own, pre-rendered,
+         // else this actool's resampled.
+-        let resized = match flat {
++        let resized = match &icon.flat {
+             Some(f) => f.get(&format!("ios/{label}"))?.to_bgra(),
+             None => image::resize(&bgra, size, size),
+         };
+@@ -1670,7 +1799,7 @@ fn document_icon(o: &Options, out_dir: &Path, platform: &str, name: &str, doc: &
+     }
+     let phone_icons = iconset::DeviceIcons { files: vec![format!("{name}60x60")], named: phone };
+     let pad_icons = iconset::DeviceIcons { files: vec![format!("{name}60x60"), format!("{name}76x76")], named: pad };
+-    finish(o, out_dir, platform, Some(name), false, renditions, compiled, Kind::Ios { phone: Some(phone_icons), pad: Some(pad_icons) }, outputs)
++    finish(o, out_dir, platform, Some(name), false, icon.renditions, compiled, Kind::Ios { phone: Some(phone_icons), pad: Some(pad_icons) }, outputs)
+ }
+ 
+ 
+@@ -1681,11 +1810,11 @@ fn main() -> ExitCode {
+             ("bundle-version", Value::string("24303")), ("short-bundle-version", Value::string("27.0"))]))])));
+         return ExitCode::SUCCESS;
+     }
+-    let o = match parse(args.clone()) {
++    let mut o = match parse(args.clone()) {
+         Ok(o) => o,
+         Err(e) => return refuse(&args, &[e]),
+     };
+-    let compiled = run(&o);
++    let compiled = run(&mut o);
+     // Of the images xcbuild's actool draws instead there is nothing to say.
+     if compiled.is_ok() || !relaxed("ACTOOL_XCBUILD") {
+         threads::said().iter().for_each(|line| eprintln!("{line}"));
+@@ -1761,6 +1890,66 @@ mod refusal_tests {
+     }
+ }
+ 
++#[cfg(test)]
++mod alternate_tests {
++    use super::*;
++
++    /// A document of one square on `background`, at `dir`/`name`.icon.
++    fn document(dir: &Path, name: &str, background: &str) -> String {
++        let doc = dir.join(format!("{name}.icon"));
++        std::fs::create_dir_all(doc.join("Assets")).unwrap();
++        std::fs::write(doc.join("Assets/square.svg"), r##"<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024"><rect x="256" y="256" width="512" height="512" fill="#ffffff"/></svg>"##).unwrap();
++        let json = format!(r#"{{"fill":{{"solid":"srgb:{background},1.00000"}},"groups":[{{"layers":[{{"glass":false,"image-name":"square.svg","name":"square"}}],"shadow":{{"kind":"none","opacity":0.5}},"specular":false,"translucency":{{"enabled":false,"value":0.5}}}}],"supported-platforms":{{"squares":["iOS"]}}}}"#);
++        std::fs::write(doc.join("icon.json"), json).unwrap();
++        doc.display().to_string()
++    }
++
++    #[test]
++    fn documents_as_alternate_icons() {
++        let dir = std::env::temp_dir().join(format!("actool-alternates-{}", std::process::id()));
++        let inputs = [("Main", "0.10000,0.10000,0.10000"), ("Red", "0.90000,0.10000,0.10000"), ("Blue", "0.10000,0.10000,0.90000")].map(|(n, c)| document(&dir, n, c));
++        let out = dir.join("out");
++        std::fs::create_dir_all(&out).unwrap();
++        let plist = dir.join("partial.plist");
++        let options = |alternates: &[&str]| {
++            let mut args: Vec<String> = ["--platform", "iphoneos", "--minimum-deployment-target", "15.0", "--compress-pngs", "--target-device", "iphone", "--target-device", "ipad", "--app-icon", "Main"].map(String::from).to_vec();
++            args.extend(["--compile".to_string(), out.display().to_string(), "--output-partial-info-plist".to_string(), plist.display().to_string()]);
++            args.extend(alternates.iter().map(|a| a.to_string()).chain(inputs.iter().cloned()));
++            let o = parse(args).unwrap();
++            Options { relax_icon_composer: true, relax_vector: true, ..o }
++        };
++        // One that nothing names is left out; --include-all-app-icons names all.
++        let named = |o: &Options| documents(o).unwrap().into_iter().map(|(n, _)| n).collect::<Vec<_>>();
++        assert_eq!(named(&options(&["--alternate-app-icon", "Blue"])), ["Main", "Blue"]);
++        assert_eq!(all_alternates(&options(&["--include-all-app-icons"]), &Scan::default()).unwrap(), ["Red", "Blue"]);
++        // One that isn't there is said.
++        let missing = run(&mut options(&["--alternate-app-icon", "Green"])).unwrap_err();
++        assert!(missing[0].contains("\"Green\""), "{missing:?}");
++
++        run(&mut options(&["--alternate-app-icon", "Red", "--alternate-app-icon", "Blue"])).unwrap();
++        // Each has its layers and its flattened image of each appearance; the
++        // bundle's PNGs are the primary's alone.
++        let car = std::fs::read(out.join("Assets.car")).unwrap();
++        let holds = |name: &str| car.windows(name.len()).any(|w| w == name.as_bytes());
++        for name in ["Main", "Blue", "Red"] {
++            let layers = [format!("{name}_Assets/square"), format!("{name}_Assets/Color-1"), format!("{name}/Group"), format!("{name}.iconstack")];
++            let images = ["UIAppearanceAny", "UIAppearanceDark", "ISAppearanceTintable"].map(|a| icon::raster_name(name, 1024, a));
++            for part in layers.iter().chain(&images) {
++                assert!(holds(part), "{name}: no {part}");
++            }
++        }
++        let mut files: Vec<String> = std::fs::read_dir(&out).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
++        files.sort();
++        assert_eq!(files, ["Assets.car", "Main60x60@2x.png", "Main76x76@2x~ipad.png"]);
++        let alternates: String = "\t\t<key>CFBundleAlternateIcons</key>\n\t\t<dict>\n".to_string()
++            + &["Blue", "Red"].map(|n| format!("\t\t\t<key>{n}</key>\n\t\t\t<dict>\n\t\t\t\t<key>CFBundleIconName</key>\n\t\t\t\t<string>{n}</string>\n\t\t\t</dict>\n")).concat()
++            + "\t\t</dict>\n";
++        let plist = std::fs::read_to_string(&plist).unwrap();
++        assert_eq!(plist.matches(&alternates).count(), 2, "{plist}");
++        std::fs::remove_dir_all(dir).unwrap();
++    }
++}
++
+ #[cfg(test)]
+ mod identifier_tests {
+     use super::{assign_identifiers, hashed_identifier, name_identifier};
+diff --git a/tools/apple_tools/crates/actool/src/pathraster.rs b/tools/apple_tools/crates/actool/src/pathraster.rs
+index 866cb2c4..63244550 100644
+--- a/tools/apple_tools/crates/actool/src/pathraster.rs
++++ b/tools/apple_tools/crates/actool/src/pathraster.rs
+@@ -506,31 +506,37 @@ fn pixel_area(ring: &[(f64, f64)], x: f64, y: f64) -> f64 {
+     }
+ }
+ 
+-/// The winding number of the rings about the point (positive for rings of positive signed area).
+-fn winding(rings: &[Vec<(f64, f64)>], px: f64, py: f64) -> i32 {
+-    let mut w = 0;
+-    for ring in rings {
++/// Where the rings' edges cross a row, and which way.
++fn crossings(rings: &[Vec<(f64, f64)>], py: f64) -> impl Iterator<Item = (f64, i32)> + '_ {
++    rings.iter().flat_map(move |ring| {
+         let n = ring.len();
+-        for i in 0..n {
+-            let ((x0, y0), (x1, y1)) = (ring[i], ring[(i + 1) % n]);
+-            if (y0 > py) != (y1 > py) && px < x0 + (py - y0) * (x1 - x0) / (y1 - y0) {
+-                w += if y1 > y0 { 1 } else { -1 };
+-            }
+-        }
+-    }
+-    w
++        (0..n).map(move |i| (ring[i], ring[(i + 1) % n])).filter(move |((_, y0), (_, y1))| (*y0 > py) != (*y1 > py)).map(move |((x0, y0), (x1, y1))| (x0 + (py - y0) * (x1 - x0) / (y1 - y0), if y1 > y0 { 1 } else { -1 }))
++    })
+ }
+ 
+-/// Whether the point is inside the rings, by the even-odd or the non-zero rule.
+-pub(crate) fn inside(rings: &[Vec<(f64, f64)>], px: f64, py: f64, even_odd: bool) -> bool {
+-    let w = winding(rings, px, py);
++/// The winding number of a row's crossings about a point of it (positive for rings of positive signed area).
++fn winding_of(crossings: impl Iterator<Item = (f64, i32)>, px: f64) -> i32 {
++    crossings.filter(|(x, _)| px < *x).map(|(_, w)| w).sum()
++}
++
++fn winding(rings: &[Vec<(f64, f64)>], px: f64, py: f64) -> i32 {
++    winding_of(crossings(rings, py), px)
++}
++
++/// Whether a winding number is inside, by the even-odd or the non-zero rule.
++fn filled(winding: i32, even_odd: bool) -> bool {
+     if even_odd {
+-        w % 2 != 0
++        winding % 2 != 0
+     } else {
+-        w != 0
++        winding != 0
+     }
+ }
+ 
++/// Whether the point is inside the rings, by the even-odd or the non-zero rule.
++pub(crate) fn inside(rings: &[Vec<(f64, f64)>], px: f64, py: f64, even_odd: bool) -> bool {
++    filled(winding(rings, px, py), even_odd)
++}
++
+ /// What each ring's area adds to the polygon's: 1 for an outline, -1 for a hole, 0 for a ring inside another that the fill
+ /// rule fills on both sides. Rings that cross one another are taken by their first point.
+ fn ring_signs(rings: &[Vec<(f64, f64)>], even_odd: bool) -> Vec<f64> {
+@@ -691,6 +697,8 @@ fn draw(polys: &[Polygon], rect: (i32, i32, usize, usize), dither: (usize, usize
+         let (x0, y0) = ((bx - ox).max(0) as usize, (by - oy).max(0) as usize);
+         let (x1, y1) = (((bx - ox) as i64 + bw as i64).clamp(0, w as i64) as usize, ((by - oy) as i64 + bh as i64).clamp(0, hh as i64) as usize);
+         for y in y0..y1 {
++            // a row's crossings, found once for all of its pixels
++            let rows: Vec<Vec<(f64, i32)>> = areas.iter().map(|(rings, ..)| crossings(rings, (y as i32 + oy) as f64 + 0.5).collect()).collect();
+             for x in x0..x1 {
+                 let (px, py) = ((x as i32 + ox) as f64, (y as i32 + oy) as f64);
+                 // a clip's coverage multiplies the path's
+@@ -698,10 +706,10 @@ fn draw(polys: &[Polygon], rect: (i32, i32, usize, usize), dither: (usize, usize
+                 if let Some((m, wide, l, t)) = &merged {
+                     a *= m[((y + t) * wide + x + l) * 4 + 3];
+                 }
+-                for (rings, eo, sel, signs) in &areas {
++                for ((rings, eo, sel, signs), row) in areas.iter().zip(&rows) {
+                     a *= if sel.contains(&(x, y)) {
+                         rings.iter().zip(signs).filter(|(_, s)| **s != 0.0).map(|(r, s)| s * pixel_area(r, px, py)).sum::<f64>().clamp(0.0, 1.0)
+-                    } else if inside(rings, px + 0.5, py + 0.5, *eo) {
++                    } else if filled(winding_of(row.iter().copied(), px + 0.5), *eo) {
+                         1.0
+                     } else {
+                         0.0

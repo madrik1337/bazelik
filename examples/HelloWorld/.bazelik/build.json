@@ -1,0 +1,4 @@
+{
+  "target": "//app:HelloWorld",
+  "flags": ["-c", "dbg", "--ios_multi_cpus=arm64"]
+}

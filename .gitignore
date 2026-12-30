@@ -1,0 +1,17 @@
+# Private to one computer: addresses, keys, notes for assistants, settings of private projects
+*.local.json
+*.local.md
+/projects/
+*.p12
+*.key
+*.pem
+*.mobileprovision
+
+# Made by builds
+/out/
+/tools/
+/signer/target/
+*.ipa
+*.partial
+__pycache__/
+.DS_Store
