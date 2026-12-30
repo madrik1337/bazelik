@@ -32,8 +32,9 @@ what breaks.
 
 ## Requirements
 
-- Windows 11, 64-bit, with virtualization on. 16 GB of memory for a small app, more for a large one, and 30 GB of disk
-  plus what your project's build takes.
+- 64-bit Windows 11 with virtualization on. Windows 10 version 2004 (build 19041) or newer should work too, but is
+  untested.
+- 16 GB of memory for a small app, more for a large one, and 30 GB of disk plus what your project's build takes.
 - An Xcode archive from Apple, for the iOS SDK. A free Apple ID is enough to download it.
 - A project that uses Bazel modules (`MODULE.bazel`). `WORKSPACE`-only projects are not supported.
 
