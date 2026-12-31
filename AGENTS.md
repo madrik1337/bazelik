@@ -66,8 +66,6 @@ bazelik.cmd build your-app --keep-going
   If your terminal times out, Bazel may still be running: check `status` before anything else.
 - Never start two builds of one project. Nothing prevents it, and the second overwrites the first one's tree and log.
 - On success it exits with 0 and prints the path of the `.ipa`.
-- Put flags that contain a label (`//a:b`) into `build.json`. PowerShell may split an argument such as `--x=//a:b` at the
-  colon. `--target //app:App`, with a space, is safe.
 
 Settings live in the project's `.bazelik/build.json`; the README lists the keys. Use `projects\<name>\` in this folder
 instead when the project itself must not change.
