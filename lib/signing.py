@@ -233,8 +233,11 @@ def renew(arguments):
             for bundle in programs(unpack(arguments.ipa or latest_ipa(), work)):
                 wanted.append((info(bundle)["CFBundleIdentifier"], requested(bundle).get(app_groups, [])))
         signer = build_signer()
+        apple = os.path.join(os.path.dirname(STORE), "apple")
+        os.makedirs(apple, mode=0o700, exist_ok=True)
+        os.chmod(apple, 0o700)  # after --new-p12 it holds a key
         profiles = os.path.join(work, "profiles")
-        command = [signer, "--state", os.path.join(os.path.dirname(STORE), "apple"), "--out", profiles]
+        command = [signer, "--state", apple, "--out", profiles]
         for bundle_id, groups in wanted:
             command += ["--app", ",".join([bundle_id] + groups)]
         if arguments.team:
